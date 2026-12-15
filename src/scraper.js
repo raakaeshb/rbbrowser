@@ -7,6 +7,7 @@ const TurndownService = require('turndown');
 const { gfm } = require('turndown-plugin-gfm');
 const config = require('./config');
 const { DETECT_CHALLENGE } = require('./detect');
+const cookiejar = require('./cookiejar');
 
 const READABILITY_SRC = fs.readFileSync(require.resolve('@mozilla/readability/Readability.js'), 'utf8');
 const CRAWL_DIR = path.join(config.dataDir, 'crawls');
@@ -68,6 +69,53 @@ function checkUrl(u) {
   return url.toString();
 }
 
+// ---------- lightweight engine: plain HTTP request, no browser (bot checks rarely trigger on it) ----------
+const FETCH_UA = 'Mozilla/5.0 (compatible; rbcrawl/1.0; +https://github.com/raakaeshb/rbbrowser)';
+const CHALLENGE_HTML = /cf-challenge|challenge-platform|cf_chl_|g-recaptcha|h-captcha|turnstile|px-captcha|captcha-delivery|Just a moment\.\.\.|Attention Required|Enable JavaScript and cookies to continue|verify you are (a )?human|Access denied/i;
+const tdMain = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced', bulletListMarker: '-' });
+tdMain.use(gfm);
+tdMain.remove(['script', 'style', 'noscript', 'iframe', 'svg', 'canvas', 'template', 'nav', 'header', 'footer', 'aside', 'form', 'button']);
+const decodeEnt = (t) => String(t || '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").trim();
+async function fetchScrape(url, opts, formats) {
+  const timeout = Math.min(Math.max(parseInt(opts.timeout || 30000, 10), 1000), 120000);
+  const r = await fetch(url, {
+    headers: { 'user-agent': FETCH_UA, accept: 'text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.8', 'accept-language': 'en-IN,en;q=0.9', ...(opts.headers || {}) },
+    redirect: 'follow', signal: AbortSignal.timeout(timeout),
+  });
+  const ct = (r.headers.get('content-type') || '').split(';')[0];
+  if (S.docling && /pdf|officedocument|msword|ms-excel|ms-powerpoint/.test(ct)) {
+    const d = await parseDoc({ url, formats: Object.keys(formats).filter((f) => TO_FORMAT[f]) });
+    d.metadata.statusCode = r.status; d.metadata.engine = 'fetch+docling';
+    return { ok: true, data: d };
+  }
+  const html = await r.text();
+  const finalUrl = r.url || url;
+  const blocked = CHALLENGE_HTML.test(html.slice(0, 200000)) || [401, 403, 429, 503].includes(r.status);
+  const title = decodeEnt((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1]);
+  const meta = (name) => decodeEnt((html.match(new RegExp(`<meta[^>]+(?:name|property)=["']${name}["'][^>]+content=["']([^"']*)`, 'i')) || [])[1]) || undefined;
+  let body = (html.match(/<body[^>]*>([\s\S]*)<\/body>/i) || [, html])[1];
+  if (opts.onlyMainContent !== false) {
+    const main = body.match(/<main[\s\S]*?<\/main>/i) || body.match(/<article[\s\S]*?<\/article>/i);
+    if (main && main[0].length > 500) body = main[0];
+  }
+  // make relative links absolute before converting
+  body = body.replace(/(href|src)=["'](?!https?:|data:|mailto:|tel:|#|javascript:)([^"']+)["']/gi, (m, a, v) => { try { return `${a}="${new URL(v, finalUrl)}"`; } catch (_) { return m; } });
+  const markdown = tdMain.turndown(body).replace(/\n{3,}/g, '\n\n').trim();
+  const textLen = markdown.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[#*_|`>\-\s]/g, '').length;
+  const links = [...new Set([...html.matchAll(/href=["']([^"'#]+)["']/gi)].map((m) => { try { return new URL(decodeEnt(m[1]), finalUrl).toString(); } catch (_) { return null; } }).filter((u) => u && /^https?:/.test(u)))];
+  const data = {};
+  if (formats.markdown || formats.json || formats.summary) data.markdown = markdown;
+  if (formats.html) data.html = body;
+  if (formats.rawHtml) data.rawHtml = html;
+  if (formats.links) data.links = links;
+  if (formats.json) data.json = await llmJson(markdown, formats.json.prompt, formats.json.schema, url);
+  if (formats.summary) data.summary = await llmText(`Summarize this web page in 3-6 sentences.\n\nURL: ${url}\n\n${markdown.slice(0, 60000)}`);
+  if (!formats.markdown) delete data.markdown;
+  data.metadata = { title, description: meta('description') || meta('og:description'), url: finalUrl, sourceURL: url, statusCode: r.status, contentType: ct, engine: 'fetch' };
+  data._linkTitles = {};
+  return { ok: r.ok && !blocked && textLen >= (opts.minChars || 600), blocked, data };
+}
+
 // ---------- scrape ----------
 async function scrape(opts) {
   const url = checkUrl(opts.url);
@@ -76,6 +124,19 @@ async function scrape(opts) {
   const timeout = Math.min(Math.max(parseInt(opts.timeout || 60000, 10), 1000), 300000);
   const waitFor = Math.min(Math.max(parseInt(opts.waitFor || 0, 10), 0), 60000);
 
+  // engine: "auto" (default) tries a plain request first and uses the browser only if needed; "fetch" or "browser" force one
+  const engine = opts.engine || (opts.actions || formats.screenshot || opts.mobile || opts.waitFor ? 'browser' : 'auto');
+  if (engine !== 'browser' && !(S.docling && DOC_EXT.test(new URL(url).pathname))) {
+    try {
+      const f = await fetchScrape(url, opts, formats);
+      if (f.ok || engine === 'fetch') {
+        if (f.blocked) { f.data.metadata.blocked = 'bot check on plain request'; f.data.warning = 'Blocked for plain requests. Retry with engine "browser"; if that is blocked too, ask the human.'; }
+        return f.data;
+      }
+    } catch (e) {
+      if (engine === 'fetch') throw httpErr(502, 'fetch failed: ' + e.message);
+    }
+  }
   if (S.docling && (DOC_EXT.test(new URL(url).pathname) || opts.parsePDF === 'force')) {
     const d = await parseDoc({ url, formats: Object.keys(formats).filter((f) => TO_FORMAT[f]) });
     d.metadata.statusCode = 200;
@@ -90,6 +151,7 @@ async function scrape(opts) {
       ignoreHTTPSErrors: !!opts.skipTlsVerification,
     });
     try {
+      if (opts.shareCookies !== false) { const jarCookies = cookiejar.all(); if (jarCookies.length) await ctx.addCookies(jarCookies).catch(() => {}); }
       const page = await ctx.newPage();
       if (!formats.screenshot) await page.route('**/*', (r) => (['media', 'font'].includes(r.request().resourceType()) ? r.abort() : r.continue()));
       let res;
@@ -173,6 +235,7 @@ async function scrape(opts) {
       if (formats.summary) data.summary = await llmText(`Summarize this web page in 3-6 sentences.\n\nURL: ${url}\n\n${markdown.slice(0, 60000)}`);
 
       data.metadata = {
+        engine: 'browser',
         ...Object.fromEntries(Object.entries(extracted.meta).filter(([, v]) => v !== undefined)),
         sourceURL: opts.url,
         statusCode: res ? res.status() : null,
@@ -184,6 +247,7 @@ async function scrape(opts) {
         data.warning = 'This site showed a CAPTCHA/bot check. Do not retry in a loop. Open a browser session (/v1/sessions) on this URL and ask the human for help (POST /v1/sessions/{id}/human/request), or skip the site.';
       }
       data._linkTitles = extracted.linkTitles;
+      if (opts.shareCookies !== false && !challenge) cookiejar.absorb(await ctx.cookies().catch(() => []));
       return data;
     } finally {
       await ctx.close().catch(() => {});

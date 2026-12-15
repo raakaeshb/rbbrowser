@@ -28,7 +28,8 @@
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }
   .row input[type=text] { flex:1; min-width:160px; }
   .screen { position:relative; background:#000; border:1px solid var(--line); border-radius:8px; overflow:hidden; outline:none; max-width:100%; }
-  .screen img { display:block; width:100%; height:auto; user-select:none; -webkit-user-drag:none; }
+  .screen img { display:block; width:100%; height:auto; user-select:none; -webkit-user-select:none; -webkit-user-drag:none; -webkit-touch-callout:none; touch-action:none; }
+  #queue { cursor:pointer; }
   .screen:focus { border-color:var(--acc); }
   .screen .hint { position:absolute; inset:auto 8px 8px auto; font-size:11px; color:var(--mute); background:#000a; padding:2px 6px; border-radius:4px; }
   .human { background:#3a2a05; border:1px solid var(--warn); color:#ffd58a; border-radius:8px; padding:10px 12px; margin-bottom:10px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
@@ -38,7 +39,7 @@
   button.armed { background:var(--err); border-color:var(--err); color:#fff; }
   .toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:#1f2430; border:1px solid var(--line); padding:10px 16px; border-radius:8px; z-index:50; max-width:90vw; }
   .toast.bad { border-color:var(--err); color:#ffb4ae; }
-  #ctxForm { display:flex; gap:6px; margin-bottom:8px; } #ctxForm input { flex:1; min-width:0; }
+  #ctxForm { display:flex; gap:6px; margin-bottom:8px; } #ctxForm[hidden] { display:none; } #ctxForm input { flex:1; min-width:0; }
   .empty { color:var(--mute); padding:40px; text-align:center; }
   .tabs { display:flex; gap:4px; margin:14px 0 6px; }
   .tabs button.on { border-color:var(--acc); color:var(--acc); }
@@ -76,6 +77,7 @@
 </header>
 <main>
   <aside>
+    <div class="human" id="queue" hidden>⚠ <b id="qCount"></b>&nbsp;waiting for you <button class="primary" id="qBtn">Solve next</button></div>
     <h2>Saved logins (contexts) <button id="newCtxBtn">+ Add</button></h2>
     <form id="ctxForm" hidden><input id="ctxName" placeholder="Name, e.g. linkedin" autocomplete="off"><button class="primary">Save</button><button type="button" id="ctxCancel">✕</button></form>
     <div id="ctxList"></div>
@@ -92,6 +94,7 @@
 <script>
 let KEY = '';
 try { KEY = localStorage.getItem('rbb_key') || ''; } catch (_) {}
+let waitingIds = [];
 let selected = null, liveWs = null, replay = null, contexts = [];
 const $ = (s) => document.querySelector(s);
 // No browser pop-ups (in-app browsers on iPhone silently block confirm/alert/prompt)
@@ -144,6 +147,10 @@ function dur(sec) { return sec < 60 ? sec + 's' : Math.floor(sec / 60) + 'm ' + 
 
 async function refresh() {
   try {
+    const running = await api('/sessions?status=RUNNING');
+    waitingIds = running.filter((x) => x.humanNeeded).map((x) => x.id);
+    $('#queue').hidden = !waitingIds.length;
+    $('#qCount').textContent = waitingIds.length + (waitingIds.length === 1 ? ' site' : ' sites');
     const [ses, ctx, health] = await Promise.all([api('/sessions' + ($('#filter').value ? '?status=' + $('#filter').value : '')), api('/contexts'), fetch('/health').then((r) => r.json())]);
     contexts = ctx;
     $('#stat').textContent = `${health.running}/${health.max} running`;
@@ -206,6 +213,7 @@ async function select(id) {
   selected = id;
   refresh();
   const s = await api('/sessions/' + id);
+  if (window.innerWidth < 800) setTimeout(() => $('#detail').scrollIntoView({ behavior: 'smooth' }), 50);
   const d = $('#detail');
   const running = s.status === 'RUNNING';
   d.innerHTML = `
@@ -231,7 +239,7 @@ async function select(id) {
       <div class="screen" id="screen" tabindex="0"><img id="frame" alt=""><span class="hint">click to control · type when focused</span></div>
       <div class="row" style="margin-top:8px">
         <input type="text" id="typeBox" placeholder="Type text into the page (good on phones)">
-        <button id="typeBtn">Type</button><button data-key="Enter">Enter</button><button data-key="Tab">Tab</button><button data-key="Backspace">⌫</button>
+        <button id="typeBtn">Type</button><button data-key="Enter">Enter</button><button data-key="Tab">Tab</button><button data-key="Backspace">⌫</button><button data-scroll="-600" title="Scroll up">▲</button><button data-scroll="600" title="Scroll down">▼</button>
       </div>` : `
       <div class="screen"><img id="frame" alt=""></div>
       <div class="row" style="margin-top:8px">
@@ -295,8 +303,25 @@ function startLive(id) {
   ws.onclose = () => setTimeout(() => { if (selected === id) select(id); }, 1500);
   const send = (o) => ws.readyState === 1 && ws.send(JSON.stringify(o));
   const pt = (e) => { const r = img.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * meta.w, y: (e.clientY - r.top) / r.height * meta.h }; };
-  img.addEventListener('click', (e) => { screen.focus(); send({ type: 'click', ...pt(e) }); });
+  // Pointer events: taps, press-and-hold and drags (sliders) all work, with mouse or finger
+  let down = false, lastMove = 0;
+  const btn = (e) => (e.button === 2 ? 'right' : 'left');
+  img.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); screen.focus(); down = true;
+    try { img.setPointerCapture(e.pointerId); } catch (_) {}
+    send({ type: 'down', button: btn(e), ...pt(e) });
+  });
+  img.addEventListener('pointermove', (e) => {
+    if (!down) return;
+    const t = performance.now(); if (t - lastMove < 25) return; lastMove = t;
+    send({ type: 'move', ...pt(e) });
+  });
+  const release = (e) => { if (!down) return; down = false; send({ type: 'up', button: btn(e), ...pt(e) }); };
+  img.addEventListener('pointerup', release);
+  img.addEventListener('pointercancel', release);
+  img.addEventListener('contextmenu', (e) => e.preventDefault());
   img.addEventListener('wheel', (e) => { e.preventDefault(); send({ type: 'wheel', dx: e.deltaX, dy: e.deltaY }); }, { passive: false });
+  document.querySelectorAll('[data-scroll]').forEach((b) => b.onclick = () => send({ type: 'wheel', dx: 0, dy: +b.dataset.scroll }));
   screen.addEventListener('keydown', (e) => {
     if (e.metaKey) return;
     e.preventDefault();
@@ -306,7 +331,11 @@ function startLive(id) {
   screen.addEventListener('paste', (e) => { e.preventDefault(); send({ type: 'type', text: e.clipboardData.getData('text') }); });
   const go = () => { const u = $('#urlBar').value.trim(); if (u) { send({ type: 'goto', url: u }); $('#urlBar').value = ''; $('#urlBar').placeholder = u; } };
   $('#goBtn').onclick = go;
-  $('#doneBtn').onclick = async () => { await api(`/sessions/${id}/human/done`, 'POST'); $('#humanBar').hidden = true; refresh(); };
+  $('#doneBtn').onclick = async () => {
+    await api(`/sessions/${id}/human/done`, 'POST'); $('#humanBar').hidden = true;
+    const next = waitingIds.find((w) => w !== id);
+    if (next) { toast('Done. Opening the next one…'); select(next); } else { toast('All clear'); refresh(); }
+  };
   $('#urlBar').onkeydown = (e) => { if (e.key === 'Enter') go(); };
   $('#backBtn').onclick = () => send({ type: 'back' });
   $('#reloadBtn').onclick = () => send({ type: 'reload' });
@@ -345,7 +374,9 @@ async function startReplay(id) {
 function start() {
   $('#login').hidden = true; $('#app').hidden = false;
   refresh(); setInterval(refresh, 4000);
-  if (location.hash.length > 1) select(location.hash.slice(1)).catch(() => {});
+  $('#qBtn').onclick = () => { if (waitingIds[0]) select(waitingIds[0]); };
+  if (location.hash === '#next') refresh().then(() => { if (waitingIds[0]) select(waitingIds[0]); });
+  else if (location.hash.length > 1) select(location.hash.slice(1)).catch(() => {});
 }
 KEY ? api('/sessions?status=RUNNING').then(start).catch(() => {}) : showLogin();
 </script>

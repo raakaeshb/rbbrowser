@@ -35,8 +35,8 @@ def context_id(name):
 
 
 @contextmanager
-def open_browser(context=None, save_login=True, agent=None, timeout=1800):
-    body = {"timeout": timeout, "userMetadata": {"agent": agent or os.environ.get("AGENT_NAME", "agent")}}
+def open_browser(context=None, save_login=True, agent=None, timeout=1800, share_cookies=True):
+    body = {"timeout": timeout, "shareCookies": share_cookies, "userMetadata": {"agent": agent or os.environ.get("AGENT_NAME", "agent")}}
     if context:
         body["context"] = {"id": context_id(context), "persist": save_login}
     s = api("POST", "/sessions", json=body)
@@ -60,7 +60,7 @@ def ask_human(page, reason):
     return api("POST", f"/sessions/{page.rbb_session_id}/human/request", json={"reason": reason})
 
 
-def wait_for_human(page, timeout=900):
+def wait_for_human(page, timeout=3600):
     """If rbbrowser detected a CAPTCHA/bot check (or you called ask_human), wait until Rakesh
     solves it in the dashboard and taps Done. Returns True if resolved, False on timeout."""
     sid = page.rbb_session_id

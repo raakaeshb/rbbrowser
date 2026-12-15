@@ -93,6 +93,14 @@ rbbrowser does not solve or bypass CAPTCHAs. It hands them to you instead:
 3. You open the dashboard, solve it in the live view, tap **Done**. Agents waiting on
    `POST /v1/sessions/:id/human/wait` resume. Challenges that disappear on their own clear automatically.
 
+## Fewer CAPTCHAs (without bypassing anything)
+
+- **Shared cookie jar**: cookies a site issues after you clear its check or log in are saved (`GET/DELETE /v1/cookiejar`)
+  and loaded into later sessions and scrapes, like a normal browser profile. Opt out per call with `shareCookies: false`.
+- **Plain-request engine**: `/v2/scrape` tries an honest HTTP request (`rbcrawl` user agent) before launching Chrome.
+- **Batched alerts + queue**: CAPTCHAs within `NOTIFY_BATCH_SEC` become one alert. The dashboard shows "N waiting" with
+  Solve next / Done → next. The live view supports tap, press-and-hold and drag (sliders) on phones.
+
 ## Saved logins (contexts)
 
 1. Dashboard → **Saved logins → + Add** → name it (e.g. `linkedin`).

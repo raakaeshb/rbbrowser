@@ -7,6 +7,7 @@ const { chromium } = require('playwright-core');
 const config = require('./config');
 
 const { DETECT_CHALLENGE } = require('./detect');
+const cookiejar = require('./cookiejar');
 
 const SESSIONS_FILE = path.join(config.dataDir, 'sessions.json');
 const CONTEXTS_FILE = path.join(config.dataDir, 'contexts.json');
@@ -181,6 +182,7 @@ class Manager extends EventEmitter {
       log: fs.createWriteStream(path.join(dir, 'logs.ndjson'), { flags: 'a' }),
       lastFrame: null, lastMeta: null, frameNo: 0,
       human: null, humanWaiters: [],
+      shareCookies: opts.shareCookies !== false && !contextId, bcdp: null,
       browser: null, currentPage: null, cdp: null, pages: [],
       closing: false,
     };
@@ -192,6 +194,16 @@ class Manager extends EventEmitter {
       await this.attachObserver(rt, record);
     } catch (e) {
       this.writeLog(rt, { type: 'system', level: 'error', text: 'observer failed: ' + e.message });
+    }
+    // Shared cookie jar: start with every site check/login already cleared by a human
+    if (rt.shareCookies && rt.browser) {
+      try {
+        rt.bcdp = await rt.browser.newBrowserCDPSession();
+        const cookies = cookiejar.all();
+        if (cookies.length) await rt.bcdp.send('Storage.setCookies', { cookies });
+        this.writeLog(rt, { type: 'system', text: `shared cookies loaded: ${cookies.length}` });
+        rt.harvestTimer = setInterval(() => this.harvest(rt), 30000);
+      } catch (e) { this.writeLog(rt, { type: 'system', level: 'warn', text: 'cookie jar load failed: ' + e.message }); }
     }
     this.writeLog(rt, { type: 'system', text: 'session started' });
     return this.publicView(id);
@@ -278,7 +290,9 @@ class Manager extends EventEmitter {
     if (!page) return;
     switch (msg.type) {
       case 'click': await page.mouse.click(msg.x, msg.y, { button: msg.button || 'left', clickCount: msg.clickCount || 1 }); break;
-      case 'move': await page.mouse.move(msg.x, msg.y); break;
+      case 'move': await page.mouse.move(msg.x, msg.y, { steps: msg.steps || 1 }); break;
+      case 'down': await page.mouse.move(msg.x, msg.y); await page.mouse.down({ button: msg.button || 'left' }); break;
+      case 'up': await page.mouse.move(msg.x, msg.y); await page.mouse.up({ button: msg.button || 'left' }); break;
       case 'wheel': await page.mouse.wheel(msg.dx || 0, msg.dy || 0); break;
       case 'key': await page.keyboard.press(msg.key); break;
       case 'type': await page.keyboard.type(String(msg.text || '').slice(0, 5000)); break;
@@ -331,11 +345,22 @@ class Manager extends EventEmitter {
     this.saveMeta();
     this.writeLog(rt, { type: 'system', level: 'warn', text: 'human help needed: ' + info.reason + ' @ ' + (info.url || '') });
     for (const v of rt.viewers) { try { v.send(JSON.stringify({ type: 'human', human: rt.human })); } catch (_) {} }
-    this.notify(rt, info).catch((e) => this.writeLog(rt, { type: 'system', level: 'warn', text: 'notification failed: ' + e.message }));
+    this.queueNotify(rt);
+  }
+
+  async harvest(rt) {
+    if (!rt.shareCookies || !rt.bcdp) return 0;
+    try {
+      const { cookies } = await rt.bcdp.send('Storage.getCookies');
+      const n = cookiejar.absorb(cookies);
+      if (n) this.writeLog(rt, { type: 'system', text: `shared cookies saved: ${n}` });
+      return n;
+    } catch (_) { return 0; }
   }
 
   clearHuman(rt, by) {
     if (!rt.human) return;
+    this.harvest(rt).then(() => cookiejar.save());
     rt.human = null;
     const m = this.meta[rt.id];
     m.humanNeeded = null;
@@ -345,13 +370,30 @@ class Manager extends EventEmitter {
     for (const w of rt.humanWaiters.splice(0)) w({ resolved: true, by });
   }
 
-  async notify(rt, info) {
+  // Several CAPTCHAs within a short window become one alert ("3 sites need you")
+  queueNotify(rt) {
+    rt.humanNotified = false;
+    if (this.notifyTimer) return;
+    this.notifyTimer = setTimeout(() => {
+      this.notifyTimer = null;
+      const waiting = [...this.live.values()].filter((r) => r.human && !r.humanNotified);
+      if (!waiting.length) return;
+      waiting.forEach((r) => { r.humanNotified = true; });
+      const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (_) { return ''; } };
+      const items = waiting.map((r) => `${host(r.human.url) || r.human.reason} (${this.meta[r.id].userMetadata?.agent || 'agent'})`);
+      const info = waiting.length === 1 ? waiting[0].human
+        : { reason: `${waiting.length} sites need you: ${items.join(', ')}`, url: '' };
+      this.notify(waiting[0], info, waiting.length).catch((e) => this.writeLog(waiting[0], { type: 'system', level: 'warn', text: 'notification failed: ' + e.message }));
+    }, config.notifyBatchSec * 1000);
+  }
+
+  async notify(rt, info, count = 1) {
     const m = this.meta[rt.id];
     const agent = m.userMetadata?.agent || 'An agent';
     let host = '';
     try { host = new URL(info.url).hostname; } catch (_) {}
-    const text = `${agent} needs you: ${info.reason}${host ? ' on ' + host : ''}. Open the rbbrowser dashboard, solve it, tap Done.`;
-    const link = `${config.dashboardUrl}/#${rt.id}`;
+    const text = count > 1 ? `${info.reason}. Open the rbbrowser dashboard and clear them one after another.` : `${agent} needs you: ${info.reason}${host ? ' on ' + host : ''}. Open the rbbrowser dashboard, solve it, tap Done.`;
+    const link = count > 1 ? `${config.dashboardUrl}/#next` : `${config.dashboardUrl}/#${rt.id}`;
     const jobs = [];
     if (config.ntfyTopic) {
       jobs.push(['ntfy', fetch(`${config.ntfyServer}/${encodeURIComponent(config.ntfyTopic)}`, {
@@ -435,6 +477,9 @@ class Manager extends EventEmitter {
     rt.closing = true;
     clearTimeout(rt.timeoutTimer);
     if (rt.graceTimer) clearTimeout(rt.graceTimer);
+    if (rt.harvestTimer) clearInterval(rt.harvestTimer);
+    await this.harvest(rt);
+    cookiejar.save();
     this.writeLog(rt, { type: 'system', text: 'session ended: ' + status + (error ? ' (' + error + ')' : '') });
     try { if (rt.cdp) await rt.cdp.send('Page.stopScreencast'); } catch (_) {}
     // Ask Chrome to quit cleanly (Browser.close) so cookies/localStorage are flushed to the saved context

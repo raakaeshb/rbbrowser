@@ -18,8 +18,24 @@ Never try to solve or bypass it. rbbrowser detects it, pauses, and sends Rakesh 
 He solves it from his phone in the dashboard and taps Done. Then you continue.
 
 - Check: `GET /v1/sessions/{id}/human` → `{"needed": true, "reason": "..."}`
-- Wait: `POST /v1/sessions/{id}/human/wait?timeout=900` (returns `{"resolved": true}` when he's done)
+- Wait: `POST /v1/sessions/{id}/human/wait?timeout=3600` (returns `{"resolved": true}` when he's done)
 - Ask for help yourself (e.g. a login): `POST /v1/sessions/{id}/human/request` `{"reason": "Please log in to LinkedIn"}`, then wait.
 - Python helper: `wait_for_human(page)` / `ask_human(page, "reason")` in `rbbrowser_client.py`.
 - `/v2/scrape` marks blocked pages with `metadata.blocked` and a `warning`. Then open a session on that URL and use the steps above, or skip the site.
-- If the wait times out, report it and move on. Don't loop.
+- If the wait times out (1 hour), report it and move on. Don't loop.
+
+## Fewer CAPTCHAs: how to browse
+
+1. **Official API or connector first** (e.g. Swiggy MCP, Gmail). They never show CAPTCHAs.
+2. **Then rbcrawl `/v2/scrape`.** It now reads pages with a plain request first (honest `rbcrawl` user agent, no browser),
+   which most bot checks ignore, and only falls back to the browser when a page needs JavaScript.
+   `metadata.engine` tells you which was used. Force with `"engine": "fetch"` or `"engine": "browser"`.
+3. **Browser session last**, for clicking, typing or logins.
+
+**Cookies are shared.** When Rakesh clears a check or logs in on a site, the cookies that site issues are saved and given
+to every later session and scrape, so the same site usually doesn't ask again for hours. Leave this on.
+Opt out with `"shareCookies": false` only for throwaway or privacy-sensitive browsing.
+
+**Don't block on a CAPTCHA.** Call `ask_human(page, "reason")`, then work on something else and come back with
+`wait_for_human(page, timeout=3600)`. Blocked sessions are parked for up to 1 hour, and several CAPTCHAs are
+sent to Rakesh as one alert, which he clears in a row. Never retry a blocked site in a loop.

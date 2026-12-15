@@ -26,7 +26,8 @@ services:
       # Push notifications when an agent needs a human (free ntfy app; keep the topic name secret)
       NTFY_TOPIC: ${NTFY_TOPIC:-}
       NOTIFY_WEBHOOK: ${NOTIFY_WEBHOOK:-}
-      HUMAN_WAIT_SEC: "900"
+      HUMAN_WAIT_SEC: "3600"                 # parked CAPTCHA sessions wait up to 1 h for you
+      NOTIFY_BATCH_SEC: "45"                 # CAPTCHAs within 45 s become one alert
       # Optional /v2/search: URL of a SearXNG instance
       SEARXNG_URL: http://127.0.0.1:8080   # the searxng service below shares rbbrowser's network
       DOCLING_URL: http://127.0.0.1:5001   # the docling service below (PDF/Word/Excel/PowerPoint reader)
