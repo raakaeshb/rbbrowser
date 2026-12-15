@@ -18,8 +18,7 @@ services:
     shm_size: "1gb"
     mem_limit: "4g"
     ports:
-      - "127.0.0.1:3900:3900"     # for programs on the VPS itself
-      - "172.17.0.1:3900:3900"    # for agent containers (Docker bridge gateway)
+      - "127.0.0.1:3900:3900"     # only reachable from the VPS itself
     command:
       - sh
       - -c
