@@ -35,6 +35,10 @@
   .human[hidden] { display:none; }
   .human b { color:#ffcc66; } .human button { margin-left:auto; }
   .needs { color:var(--warn); font-size:12px; font-weight:600; }
+  button.armed { background:var(--err); border-color:var(--err); color:#fff; }
+  .toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:#1f2430; border:1px solid var(--line); padding:10px 16px; border-radius:8px; z-index:50; max-width:90vw; }
+  .toast.bad { border-color:var(--err); color:#ffb4ae; }
+  #ctxForm { display:flex; gap:6px; margin-bottom:8px; } #ctxForm input { flex:1; min-width:0; }
   .empty { color:var(--mute); padding:40px; text-align:center; }
   .tabs { display:flex; gap:4px; margin:14px 0 6px; }
   .tabs button.on { border-color:var(--acc); color:var(--acc); }
@@ -72,6 +76,7 @@
 <main>
   <aside>
     <h2>Saved logins (contexts) <button id="newCtxBtn">+ Add</button></h2>
+    <form id="ctxForm" hidden><input id="ctxName" placeholder="Name, e.g. linkedin" autocomplete="off"><button class="primary">Save</button><button type="button" id="ctxCancel">✕</button></form>
     <div id="ctxList"></div>
     <h2>Sessions
       <span><button class="danger" id="clearBtn" title="Delete all sessions that are not running">Clear finished</button>
@@ -88,6 +93,26 @@ let KEY = '';
 try { KEY = localStorage.getItem('rbb_key') || ''; } catch (_) {}
 let selected = null, liveWs = null, replay = null, contexts = [];
 const $ = (s) => document.querySelector(s);
+// No browser pop-ups (in-app browsers on iPhone silently block confirm/alert/prompt)
+let armed = { key: null, until: 0 };
+function confirmTap(key, btn) {
+  if (armed.key === key && Date.now() < armed.until) { armed = { key: null, until: 0 }; return true; }
+  armed = { key, until: Date.now() + 5000 };
+  const old = btn.dataset.label || btn.textContent;
+  btn.dataset.label = old;
+  btn.textContent = 'Tap again to confirm';
+  btn.classList.add('armed');
+  setTimeout(() => { if (armed.key !== key || Date.now() >= armed.until) { btn.textContent = old; btn.classList.remove('armed'); } }, 5100);
+  return false;
+}
+const isArmed = (key) => armed.key === key && Date.now() < armed.until;
+function toast(msg, bad) {
+  const t = document.createElement('div');
+  t.className = 'toast' + (bad ? ' bad' : '');
+  t.textContent = msg;
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), 3500);
+}
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
 
 async function api(path, method = 'GET', body) {
@@ -134,13 +159,13 @@ async function refresh() {
         <div class="sub"><code>${c.id}</code></div>
         <div class="row" style="margin:6px 0 0">
           <button data-open="${c.id}" ${c.inUseBy ? 'disabled' : ''}>Open to log in</button>
-          <button class="danger" data-del="${c.id}" ${c.inUseBy ? 'disabled' : ''}>Delete</button>
+          <button class="danger ${isArmed('ctx:' + c.id) ? 'armed' : ''}" data-del="${c.id}" ${c.inUseBy ? 'disabled' : ''}>${isArmed('ctx:' + c.id) ? 'Tap again to confirm' : 'Delete'}</button>
         </div>
       </div>`).join('') : '<div class="sub" style="color:var(--mute)">None yet. Add one, open it, and log in to a site by hand — your agents can then reuse that login.</div>';
     $('#ctxList').querySelectorAll('[data-open]').forEach((b) => b.onclick = () => newSession(b.dataset.open));
     $('#ctxList').querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => {
-      if (!confirm('Delete this saved login? This cannot be undone.')) return;
-      try { await api('/contexts/' + b.dataset.del, 'DELETE'); refresh(); } catch (e) { alert(e.message); }
+      if (!confirmTap('ctx:' + b.dataset.del, b)) return;
+      try { await api('/contexts/' + b.dataset.del, 'DELETE'); toast('Saved login deleted'); refresh(); } catch (e) { toast('Could not delete: ' + e.message, true); }
     });
   } catch (e) { console.warn(e); }
 }
@@ -148,14 +173,18 @@ const ctxName = (id) => contexts.find((c) => c.id === id)?.name || id;
 
 $('#filter').onchange = refresh;
 $('#clearBtn').onclick = async () => {
-  if (!confirm('Delete ALL finished sessions and their recordings? Running sessions are kept.')) return;
-  try { const r = await api('/sessions', 'DELETE'); if (selected && !(await api('/sessions/' + selected).catch(() => null))) { cleanupDetail(); selected = null; $('#detail').innerHTML = '<div class="empty">Deleted.</div>'; } refresh(); alert(`Deleted ${r.deleted} session(s).`); }
-  catch (e) { alert('Could not delete: ' + e.message); }
+  if (!confirmTap('clear', $('#clearBtn'))) return;
+  try { const r = await api('/sessions', 'DELETE'); if (selected && !(await api('/sessions/' + selected).catch(() => null))) { cleanupDetail(); selected = null; $('#detail').innerHTML = '<div class="empty">Deleted.</div>'; } refresh(); toast(`Deleted ${r.deleted} finished session(s)`); }
+  catch (e) { toast('Could not delete: ' + e.message, true); }
 };
-$('#newCtxBtn').onclick = async () => {
-  const name = prompt('Name for this saved login (e.g. "gmail-kabir", "linkedin")');
+$('#newCtxBtn').onclick = () => { $('#ctxForm').hidden = false; $('#ctxName').focus(); };
+$('#ctxCancel').onclick = () => { $('#ctxForm').hidden = true; $('#ctxName').value = ''; };
+$('#ctxForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const name = $('#ctxName').value.trim();
   if (!name) return;
-  try { await api('/contexts', 'POST', { name }); refresh(); } catch (e) { alert(e.message); }
+  try { await api('/contexts', 'POST', { name }); $('#ctxForm').hidden = true; $('#ctxName').value = ''; toast('Saved login added. Tap "Open to log in".'); refresh(); }
+  catch (err) { toast(err.message, true); }
 };
 $('#newBtn').onclick = () => newSession(null);
 
@@ -163,7 +192,7 @@ async function newSession(contextId) {
   try {
     const s = await api('/sessions', 'POST', { keepAlive: true, userMetadata: { agent: 'dashboard' }, ...(contextId ? { context: { id: contextId, persist: true } } : {}) });
     await refresh(); select(s.id);
-  } catch (e) { alert(e.message); }
+  } catch (e) { toast(e.message, true); }
 }
 
 function cleanupDetail() {
@@ -220,13 +249,13 @@ async function select(id) {
     startReplay(id);
   }
   $('#delBtn').onclick = async () => {
-    if (!confirm(running ? 'Stop and delete this session, including its recording?' : 'Delete this session and its recording?')) return;
+    if (!confirmTap('ses:' + id, $('#delBtn'))) return;
     try {
       cleanupDetail(); selected = null;
       await api('/sessions/' + id, 'DELETE');
       try { history.replaceState(null, '', location.pathname); } catch (_) {}
-      d.innerHTML = '<div class="empty">Deleted.</div>'; refresh();
-    } catch (e) { alert('Could not delete: ' + e.message); }
+      d.innerHTML = '<div class="empty">Deleted.</div>'; toast('Session deleted'); refresh();
+    } catch (e) { toast('Could not delete: ' + e.message, true); }
   };
   let logs = [];
   try { logs = await api(`/sessions/${id}/logs`); } catch (_) { return; }

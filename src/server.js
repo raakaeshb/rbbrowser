@@ -40,7 +40,9 @@ function wsBase(req) {
 
 const app = express();
 app.use(express.json({ limit: '1mb' }));
-app.use('/', express.static(path.join(__dirname, '..', 'public')));
+app.use('/', express.static(path.join(__dirname, '..', 'public'), {
+  setHeaders: (res, f) => { if (f.endsWith('.html')) res.setHeader('Cache-Control', 'no-store'); },
+}));
 app.get('/health', (_req, res) => res.json({ ok: true, running: mgr.runningCount(), max: config.maxSessions }));
 
 const api = express.Router();
