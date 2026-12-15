@@ -44,6 +44,11 @@ const config = {
   retentionDays: parseFloat(process.env.RETENTION_DAYS || '7'),
   screencastQuality: parseInt(process.env.SCREENCAST_QUALITY || '55', 10),
   maxLogLines: parseInt(process.env.MAX_LOG_LINES || '50000', 10),
+  humanWaitSec: parseInt(process.env.HUMAN_WAIT_SEC || '900', 10),
+  ntfyServer: (process.env.NTFY_SERVER || 'https://ntfy.sh').replace(/\/$/, ''),
+  ntfyTopic: process.env.NTFY_TOPIC || '',
+  notifyWebhook: process.env.NOTIFY_WEBHOOK || '',
+  dashboardUrl: (process.env.DASHBOARD_URL || 'http://localhost:3900').replace(/\/$/, ''),
   noSandbox: process.env.CHROME_NO_SANDBOX === '1',
   // Base URL agents use for connectUrl, e.g. ws://rbbrowser:3900 inside Docker
   publicWsBase: process.env.PUBLIC_WS_BASE || '',

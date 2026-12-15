@@ -44,6 +44,7 @@ def open_browser(context=None, save_login=True, agent=None, timeout=1800):
         browser = p.chromium.connect_over_cdp(s["connectUrl"] + "?apiKey=" + KEY)
         ctx = browser.contexts[0]
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        page.rbb_session_id = s["id"]
         try:
             yield page
         finally:
@@ -52,6 +53,24 @@ def open_browser(context=None, save_login=True, agent=None, timeout=1800):
             except Exception:
                 pass
             print(f"[rbbrowser] replay: {BASE}/#{s['id']}")
+
+
+def ask_human(page, reason):
+    """Ask Rakesh for help (e.g. a login you must not do yourself). Sends him a push notification."""
+    return api("POST", f"/sessions/{page.rbb_session_id}/human/request", json={"reason": reason})
+
+
+def wait_for_human(page, timeout=900):
+    """If rbbrowser detected a CAPTCHA/bot check (or you called ask_human), wait until Rakesh
+    solves it in the dashboard and taps Done. Returns True if resolved, False on timeout."""
+    sid = page.rbb_session_id
+    status = api("GET", f"/sessions/{sid}/human")
+    if not status.get("needed"):
+        return True
+    print(f"[rbbrowser] waiting for human: {status.get('reason')} (session {sid})")
+    r = requests.post(f"{BASE}/v1/sessions/{sid}/human/wait", params={"timeout": timeout}, headers=H, timeout=timeout + 60)
+    r.raise_for_status()
+    return bool(r.json().get("resolved"))
 
 
 if __name__ == "__main__":

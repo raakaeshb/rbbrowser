@@ -68,6 +68,17 @@ npx playwright-core install --with-deps chromium   # or set CHROME_PATH to an in
 API_KEY=... node src/server.js
 ```
 
+## Human help (CAPTCHAs, logins)
+
+rbbrowser does not solve or bypass CAPTCHAs. It hands them to you instead:
+
+1. In a session, it detects reCAPTCHA / hCaptcha / Cloudflare Turnstile / "verify you're human" pages and HTTP 403/429 blocks
+   (agents can also ask with `POST /v1/sessions/:id/human/request`).
+2. The session is paused (its timeout extended by `HUMAN_WAIT_SEC`) and you get a push notification via
+   [ntfy](https://ntfy.sh) (`NTFY_TOPIC`) and/or a JSON webhook (`NOTIFY_WEBHOOK`).
+3. You open the dashboard, solve it in the live view, tap **Done**. Agents waiting on
+   `POST /v1/sessions/:id/human/wait` resume. Challenges that disappear on their own clear automatically.
+
 ## Saved logins (contexts)
 
 1. Dashboard → **Saved logins → + Add** → name it (e.g. `linkedin`).

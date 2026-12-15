@@ -31,6 +31,10 @@
   .screen img { display:block; width:100%; height:auto; user-select:none; -webkit-user-drag:none; }
   .screen:focus { border-color:var(--acc); }
   .screen .hint { position:absolute; inset:auto 8px 8px auto; font-size:11px; color:var(--mute); background:#000a; padding:2px 6px; border-radius:4px; }
+  .human { background:#3a2a05; border:1px solid var(--warn); color:#ffd58a; border-radius:8px; padding:10px 12px; margin-bottom:10px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .human[hidden] { display:none; }
+  .human b { color:#ffcc66; } .human button { margin-left:auto; }
+  .needs { color:var(--warn); font-size:12px; font-weight:600; }
   .empty { color:var(--mute); padding:40px; text-align:center; }
   .tabs { display:flex; gap:4px; margin:14px 0 6px; }
   .tabs button.on { border-color:var(--acc); color:var(--acc); }
@@ -119,7 +123,7 @@ async function refresh() {
     $('#sesList').innerHTML = ses.length ? ses.map((s) => `
       <div class="item ${s.id === selected ? 'active' : ''}" data-id="${s.id}">
         <span class="badge ${s.status}">${s.status.replace('_', ' ')}</span>
-        <div class="id">${s.id}</div>
+        <div class="id">${s.id}</div>${s.humanNeeded ? '<div class="needs">⚠ Needs you: ' + esc(s.humanNeeded.reason) + '</div>' : ''}
         <div class="sub">${ago(s.createdAt)} · ${dur(s.durationSec)}${s.contextId ? ' · 🔑 ' + esc(ctxName(s.contextId)) : ''}${s.userMetadata?.agent ? ' · ' + esc(s.userMetadata.agent) : ''}</div>
       </div>`).join('') : '<div class="sub" style="color:var(--mute)">No sessions yet.</div>';
     $('#sesList').querySelectorAll('.item').forEach((el) => el.onclick = () => select(el.dataset.id));
@@ -187,6 +191,7 @@ async function select(id) {
         <input type="text" id="urlBar" placeholder="Go to URL…">
         <button id="goBtn">Go</button>
       </div>
+      <div class="human" id="humanBar" ${s.humanNeeded ? '' : 'hidden'}><span>⚠ <b>Your help is needed:</b> <span id="humanReason">${esc(s.humanNeeded?.reason || '')}</span>. Solve it in the screen below, then tap Done.</span><button class="primary" id="doneBtn">Done</button></div>
       <div class="screen" id="screen" tabindex="0"><img id="frame" alt=""><span class="hint">click to control · type when focused</span></div>
       <div class="row" style="margin-top:8px">
         <input type="text" id="typeBox" placeholder="Type text into the page (good on phones)">
@@ -238,6 +243,7 @@ function startLive(id) {
     const m = JSON.parse(ev.data);
     if (m.type === 'frame') { img.src = 'data:image/jpeg;base64,' + m.data; meta = m.meta || meta; if (document.activeElement !== $('#urlBar') && meta.url) $('#urlBar').placeholder = meta.url; }
     else if (m.type === 'log') ws.onLog && ws.onLog(m.entry);
+    else if (m.type === 'human') { $('#humanBar').hidden = !m.human; if (m.human) $('#humanReason').textContent = m.human.reason; refresh(); }
     else if (m.type === 'ended') setTimeout(() => select(id), 500);
   };
   ws.onclose = () => setTimeout(() => { if (selected === id) select(id); }, 1500);
@@ -254,6 +260,7 @@ function startLive(id) {
   screen.addEventListener('paste', (e) => { e.preventDefault(); send({ type: 'type', text: e.clipboardData.getData('text') }); });
   const go = () => { const u = $('#urlBar').value.trim(); if (u) { send({ type: 'goto', url: u }); $('#urlBar').value = ''; $('#urlBar').placeholder = u; } };
   $('#goBtn').onclick = go;
+  $('#doneBtn').onclick = async () => { await api(`/sessions/${id}/human/done`, 'POST'); $('#humanBar').hidden = true; refresh(); };
   $('#urlBar').onkeydown = (e) => { if (e.key === 'Enter') go(); };
   $('#backBtn').onclick = () => send({ type: 'back' });
   $('#reloadBtn').onclick = () => send({ type: 'reload' });

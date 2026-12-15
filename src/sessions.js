@@ -6,6 +6,8 @@ const { EventEmitter } = require('events');
 const { chromium } = require('playwright-core');
 const config = require('./config');
 
+const { DETECT_CHALLENGE } = require('./detect');
+
 const SESSIONS_FILE = path.join(config.dataDir, 'sessions.json');
 const CONTEXTS_FILE = path.join(config.dataDir, 'contexts.json');
 
@@ -178,6 +180,7 @@ class Manager extends EventEmitter {
       frameLog: fs.createWriteStream(path.join(dir, 'frames.ndjson'), { flags: 'a' }),
       log: fs.createWriteStream(path.join(dir, 'logs.ndjson'), { flags: 'a' }),
       lastFrame: null, lastMeta: null, frameNo: 0,
+      human: null, humanWaiters: [],
       browser: null, currentPage: null, cdp: null, pages: [],
       closing: false,
     };
@@ -218,6 +221,12 @@ class Manager extends EventEmitter {
       page.on('response', (res) => this.writeLog(rt, { type: 'network', phase: 'response', status: res.status(), url: res.url().slice(0, 2000) }));
       page.on('requestfailed', (req) => this.writeLog(rt, { type: 'network', phase: 'failed', url: req.url().slice(0, 2000), error: req.failure()?.errorText }));
       page.on('framenavigated', (f) => { if (f === page.mainFrame()) this.writeLog(rt, { type: 'navigation', url: f.url() }); });
+      page.on('load', () => setTimeout(() => this.checkHuman(rt, page), 1500));
+      page.on('response', (res) => {
+        if (res.request().isNavigationRequest() && res.frame() === page.mainFrame() && [403, 429].includes(res.status())) {
+          setTimeout(() => this.checkHuman(rt, page, `site blocked the request (HTTP ${res.status()})`), 1500);
+        }
+      });
       page.on('close', () => {
         rt.pages = rt.pages.filter((p) => p !== page);
         if (rt.currentPage === page) {
@@ -289,6 +298,7 @@ class Manager extends EventEmitter {
     if (!rt) { ws.close(4004, 'not running'); return; }
     rt.viewers.add(ws);
     if (rt.lastFrame) ws.send(JSON.stringify({ type: 'frame', data: rt.lastFrame.toString('base64'), meta: rt.lastMeta }));
+    if (rt.human) ws.send(JSON.stringify({ type: 'human', human: rt.human }));
     ws.on('message', (raw) => {
       let msg; try { msg = JSON.parse(raw); } catch (_) { return; }
       this.input(id, msg).catch((e) => this.writeLog(rt, { type: 'system', level: 'warn', text: 'live input failed: ' + e.message }));
@@ -297,6 +307,108 @@ class Manager extends EventEmitter {
   }
 
   // ---------- agent CDP connections ----------
+  // ---------- human-in-the-loop (CAPTCHAs, logins) ----------
+  async checkHuman(rt, page, fallbackReason = null) {
+    if (rt.closing || page.isClosed()) return;
+    let reason = null;
+    try { reason = await page.evaluate(DETECT_CHALLENGE); } catch (_) { return; }
+    reason = reason || fallbackReason;
+    if (reason && !rt.human) this.setHuman(rt, { reason, url: page.url(), source: 'auto' });
+    else if (!reason && rt.human && rt.human.source === 'auto' && page === rt.currentPage) this.clearHuman(rt, 'challenge no longer visible');
+  }
+
+  setHuman(rt, info) {
+    rt.human = { ...info, since: new Date().toISOString() };
+    const m = this.meta[rt.id];
+    m.humanNeeded = rt.human;
+    m.humanCount = (m.humanCount || 0) + 1;
+    // give the human time: push the session timeout back by HUMAN_WAIT_SEC
+    const extra = config.humanWaitSec * 1000;
+    const newExpiry = Math.max(new Date(m.expiresAt).getTime(), Date.now() + extra);
+    m.expiresAt = new Date(newExpiry).toISOString();
+    clearTimeout(rt.timeoutTimer);
+    rt.timeoutTimer = setTimeout(() => this.stop(rt.id, 'TIMED_OUT'), newExpiry - Date.now());
+    this.saveMeta();
+    this.writeLog(rt, { type: 'system', level: 'warn', text: 'human help needed: ' + info.reason + ' @ ' + (info.url || '') });
+    for (const v of rt.viewers) { try { v.send(JSON.stringify({ type: 'human', human: rt.human })); } catch (_) {} }
+    this.notify(rt, info).catch((e) => this.writeLog(rt, { type: 'system', level: 'warn', text: 'notification failed: ' + e.message }));
+  }
+
+  clearHuman(rt, by) {
+    if (!rt.human) return;
+    rt.human = null;
+    const m = this.meta[rt.id];
+    m.humanNeeded = null;
+    this.saveMeta();
+    this.writeLog(rt, { type: 'system', text: 'human help resolved (' + by + ')' });
+    for (const v of rt.viewers) { try { v.send(JSON.stringify({ type: 'human', human: null })); } catch (_) {} }
+    for (const w of rt.humanWaiters.splice(0)) w({ resolved: true, by });
+  }
+
+  async notify(rt, info) {
+    const m = this.meta[rt.id];
+    const agent = m.userMetadata?.agent || 'An agent';
+    let host = '';
+    try { host = new URL(info.url).hostname; } catch (_) {}
+    const text = `${agent} needs you: ${info.reason}${host ? ' on ' + host : ''}. Open the rbbrowser dashboard, solve it, tap Done.`;
+    const link = `${config.dashboardUrl}/#${rt.id}`;
+    const jobs = [];
+    if (config.ntfyTopic) {
+      jobs.push(['ntfy', fetch(`${config.ntfyServer}/${encodeURIComponent(config.ntfyTopic)}`, {
+        method: 'POST',
+        headers: { Title: 'rbbrowser: help needed', Priority: 'high', Tags: 'robot', Click: link },
+        body: text,
+        signal: AbortSignal.timeout(10000),
+      })]);
+    }
+    if (config.notifyWebhook) {
+      jobs.push(['webhook', fetch(config.notifyWebhook, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ event: 'human_needed', sessionId: rt.id, agent, reason: info.reason, url: info.url, dashboard: link, text }),
+        signal: AbortSignal.timeout(10000),
+      })]);
+    }
+    const results = await Promise.allSettled(jobs.map((j) => j[1]));
+    results.forEach((r, i) => {
+      if (r.status === 'rejected' || !r.value.ok) {
+        this.writeLog(rt, { type: 'system', level: 'warn', text: `${jobs[i][0]} notification failed: ${r.reason?.message || 'HTTP ' + r.value.status}` });
+      } else this.writeLog(rt, { type: 'system', text: `${jobs[i][0]} notification sent` });
+    });
+  }
+
+  humanStatus(id) {
+    const rt = this.live.get(id);
+    if (!rt) return this.meta[id] ? { running: false, needed: false } : null;
+    return { running: true, needed: !!rt.human, ...(rt.human || {}) };
+  }
+
+  // Agent asks for help explicitly (e.g. a login it must not do itself)
+  requestHuman(id, reason) {
+    const rt = this.live.get(id);
+    if (!rt) return null;
+    if (!rt.human) this.setHuman(rt, { reason: String(reason || 'agent asked for help').slice(0, 300), url: rt.currentPage?.url() || '', source: 'agent' });
+    return this.humanStatus(id);
+  }
+
+  resolveHuman(id) {
+    const rt = this.live.get(id);
+    if (!rt) return false;
+    this.clearHuman(rt, 'marked done');
+    return true;
+  }
+
+  // Long-poll: resolves when the human is done, the session ends, or the wait times out
+  waitHuman(id, timeoutSec) {
+    const rt = this.live.get(id);
+    if (!rt) return Promise.resolve({ resolved: false, reason: 'session not running' });
+    if (!rt.human) return Promise.resolve({ resolved: true, by: 'nothing pending' });
+    return new Promise((resolve) => {
+      const t = setTimeout(() => { rt.humanWaiters = rt.humanWaiters.filter((w) => w !== done); resolve({ resolved: false, reason: 'timeout', ...this.humanStatus(id) }); }, timeoutSec * 1000);
+      const done = (r) => { clearTimeout(t); resolve(r); };
+      rt.humanWaiters.push(done);
+    });
+  }
+
   clientConnected(id) {
     const rt = this.live.get(id);
     if (!rt) return null;
@@ -338,6 +450,8 @@ class Manager extends EventEmitter {
       } else rt.proc.kill('SIGTERM');
     } catch (_) { try { rt.proc.kill('SIGTERM'); } catch (_) {} }
     await exited;
+    for (const w of rt.humanWaiters.splice(0)) w({ resolved: false, reason: 'session ended' });
+    if (this.meta[id]) this.meta[id].humanNeeded = null;
     for (const v of rt.viewers) { try { v.send(JSON.stringify({ type: 'ended', status })); v.close(); } catch (_) {} }
     rt.frameLog.end();
     rt.log.end();

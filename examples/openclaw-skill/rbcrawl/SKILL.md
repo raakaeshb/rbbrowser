@@ -45,8 +45,20 @@ for d in job.data: print(d.metadata.url, len(d.markdown))
 
 - Start with `map` + a few `scrape`s; only `crawl` when you really need many pages. Keep `limit` low (≤ 50) unless told otherwise.
 - The service obeys robots.txt for crawls. Blocked URLs are listed at `GET /v2/crawl/{id}/errors`. Don't try to get around them.
-- If a page returns a CAPTCHA, "verify you are human", 403 or 429: stop, report the URL, and don't retry in a loop or try to bypass it.
+- If a page is blocked by a CAPTCHA/bot check, follow the section below. Never try to bypass it.
 - Prefer official APIs/MCP servers when a service has one (e.g. Swiggy, Gmail).
 - Never send the API key anywhere except this service. Never put it in shared notes or Drive.
 - `json`/`summary`/`extract` return HTTP 501 until an LLM is configured on the server. Then just use plain `markdown` and read it yourself.
 - For clicking, logging in or step-by-step browsing, use the rbbrowser sessions API (`/v1/sessions`) instead. See AGENT_TOOL.md.
+
+## When a site shows a CAPTCHA or "verify you're human"
+
+Never try to solve or bypass it. rbbrowser detects it, pauses, and sends Rakesh a push notification.
+He solves it from his phone in the dashboard and taps Done. Then you continue.
+
+- Check: `GET /v1/sessions/{id}/human` → `{"needed": true, "reason": "..."}`
+- Wait: `POST /v1/sessions/{id}/human/wait?timeout=900` (returns `{"resolved": true}` when he's done)
+- Ask for help yourself (e.g. a login): `POST /v1/sessions/{id}/human/request` `{"reason": "Please log in to LinkedIn"}`, then wait.
+- Python helper: `wait_for_human(page)` / `ask_human(page, "reason")` in `rbbrowser_client.py`.
+- `/v2/scrape` marks blocked pages with `metadata.blocked` and a `warning`. Then open a session on that URL and use the steps above, or skip the site.
+- If the wait times out, report it and move on. Don't loop.

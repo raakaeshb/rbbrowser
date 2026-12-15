@@ -68,6 +68,22 @@ api.post('/sessions/:id/stop', wrap(async (req, res) => {
 api.delete('/sessions/:id', wrap(async (req, res) => {
   mgr.deleteSession(req.params.id) ? res.json({ deleted: true }) : res.status(404).json({ error: 'not found' });
 }));
+api.get('/sessions/:id/human', (req, res) => {
+  const h = mgr.humanStatus(req.params.id);
+  h ? res.json(h) : res.status(404).json({ error: 'not found' });
+});
+api.post('/sessions/:id/human/request', (req, res) => {
+  const h = mgr.requestHuman(req.params.id, req.body?.reason);
+  h ? res.json(h) : res.status(404).json({ error: 'not running' });
+});
+api.post('/sessions/:id/human/done', (req, res) => {
+  mgr.resolveHuman(req.params.id) ? res.json({ resolved: true }) : res.status(404).json({ error: 'not running' });
+});
+api.post('/sessions/:id/human/wait', wrap(async (req, res) => {
+  const t = Math.min(Math.max(parseInt(req.query.timeout || req.body?.timeout || '600', 10), 1), 1800);
+  req.setTimeout((t + 30) * 1000);
+  res.json(await mgr.waitHuman(req.params.id, t));
+}));
 api.get('/sessions/:id/logs', (req, res) => {
   if (!mgr.meta[req.params.id]) return res.status(404).json({ error: 'not found' });
   res.json(mgr.logs(req.params.id, req.query.type));

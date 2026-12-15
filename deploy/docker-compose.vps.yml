@@ -17,6 +17,10 @@ services:
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_MODEL: ${LLM_MODEL:-}
+      # Push notifications when an agent needs a human (free ntfy app; keep the topic name secret)
+      NTFY_TOPIC: ${NTFY_TOPIC:-}
+      NOTIFY_WEBHOOK: ${NOTIFY_WEBHOOK:-}
+      HUMAN_WAIT_SEC: "900"
       # Optional /v2/search: URL of a SearXNG instance
       SEARXNG_URL: ${SEARXNG_URL:-}
       REPO_TARBALL: https://codeload.github.com/raakaeshb/rbbrowser/tar.gz/refs/heads/main

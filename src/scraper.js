@@ -6,6 +6,7 @@ const { chromium } = require('playwright-core');
 const TurndownService = require('turndown');
 const { gfm } = require('turndown-plugin-gfm');
 const config = require('./config');
+const { DETECT_CHALLENGE } = require('./detect');
 
 const READABILITY_SRC = fs.readFileSync(require.resolve('@mozilla/readability/Readability.js'), 'utf8');
 const CRAWL_DIR = path.join(config.dataDir, 'crawls');
@@ -93,6 +94,7 @@ async function scrape(opts) {
       }
       if (waitFor) await page.waitForTimeout(waitFor);
       for (const a of Array.isArray(opts.actions) ? opts.actions.slice(0, 50) : []) await runAction(page, a);
+      const challenge = await page.evaluate(DETECT_CHALLENGE).catch(() => null);
 
       const rawHtml = formats.rawHtml ? await page.content() : null;
       const extracted = await page.evaluate(({ readability, onlyMain, includeTags, excludeTags }) => {
@@ -164,6 +166,10 @@ async function scrape(opts) {
         contentType: res ? (res.headers()['content-type'] || '').split(';')[0] : null,
       };
       if (res && res.status() >= 400) data.metadata.error = `HTTP ${res.status()}`;
+      if (challenge || (res && [403, 429].includes(res.status()))) {
+        data.metadata.blocked = challenge || `HTTP ${res.status()}`;
+        data.warning = 'This site showed a CAPTCHA/bot check. Do not retry in a loop. Open a browser session (/v1/sessions) on this URL and ask the human for help (POST /v1/sessions/{id}/human/request), or skip the site.';
+      }
       data._linkTitles = extracted.linkTitles;
       return data;
     } finally {
