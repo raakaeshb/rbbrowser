@@ -66,7 +66,15 @@ api.post('/sessions/:id/stop', wrap(async (req, res) => {
   res.json(mgr.publicView(req.params.id, wsBase(req)));
 }));
 api.delete('/sessions/:id', wrap(async (req, res) => {
-  mgr.deleteSession(req.params.id) ? res.json({ deleted: true }) : res.status(404).json({ error: 'not found' });
+  const id = req.params.id;
+  if (mgr.live.has(id)) await mgr.stop(id, 'COMPLETED', 'deleted');
+  mgr.deleteSession(id) ? res.json({ deleted: true }) : res.status(404).json({ error: 'not found' });
+}));
+// Bulk delete every session that is no longer running
+api.delete('/sessions', wrap(async (_req, res) => {
+  const ids = Object.values(mgr.meta).filter((m) => !mgr.live.has(m.id)).map((m) => m.id);
+  for (const id of ids) mgr.deleteSession(id);
+  res.json({ deleted: ids.length });
 }));
 api.get('/sessions/:id/human', (req, res) => {
   const h = mgr.humanStatus(req.params.id);

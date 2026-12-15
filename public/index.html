@@ -74,7 +74,8 @@
     <h2>Saved logins (contexts) <button id="newCtxBtn">+ Add</button></h2>
     <div id="ctxList"></div>
     <h2>Sessions
-      <select id="filter"><option value="">All</option><option>RUNNING</option><option>COMPLETED</option><option>TIMED_OUT</option><option>ERROR</option></select>
+      <span><button class="danger" id="clearBtn" title="Delete all sessions that are not running">Clear finished</button>
+      <select id="filter"><option value="">All</option><option>RUNNING</option><option>COMPLETED</option><option>TIMED_OUT</option><option>ERROR</option></select></span>
     </h2>
     <div id="sesList"></div>
   </aside>
@@ -146,6 +147,11 @@ async function refresh() {
 const ctxName = (id) => contexts.find((c) => c.id === id)?.name || id;
 
 $('#filter').onchange = refresh;
+$('#clearBtn').onclick = async () => {
+  if (!confirm('Delete ALL finished sessions and their recordings? Running sessions are kept.')) return;
+  try { const r = await api('/sessions', 'DELETE'); if (selected && !(await api('/sessions/' + selected).catch(() => null))) { cleanupDetail(); selected = null; $('#detail').innerHTML = '<div class="empty">Deleted.</div>'; } refresh(); alert(`Deleted ${r.deleted} session(s).`); }
+  catch (e) { alert('Could not delete: ' + e.message); }
+};
 $('#newCtxBtn').onclick = async () => {
   const name = prompt('Name for this saved login (e.g. "gmail-kabir", "linkedin")');
   if (!name) return;
@@ -176,7 +182,7 @@ async function select(id) {
     <div class="row">
       <b style="font-size:16px">${s.id}</b> <span class="badge ${s.status}" style="float:none">${s.status}</span>
       <span style="flex:1"></span>
-      ${running ? '<button class="danger" id="stopBtn">Stop session</button>' : `<a href="/v1/sessions/${s.id}/recording.mp4?apiKey=${encodeURIComponent(KEY)}" download><button>Download MP4</button></a> <button class="danger" id="delBtn">Delete</button>`}
+      ${running ? '<button class="danger" id="stopBtn">Stop</button> ' : `<a href="/v1/sessions/${s.id}/recording.mp4?apiKey=${encodeURIComponent(KEY)}" download><button>Download MP4</button></a> `}<button class="danger" id="delBtn">Delete</button>
     </div>
     <div class="kv">
       <div>Started</div><div>${new Date(s.createdAt).toLocaleString()}</div>
@@ -211,10 +217,20 @@ async function select(id) {
     $('#stopBtn').onclick = async () => { await api(`/sessions/${id}/stop`, 'POST'); select(id); };
     startLive(id);
   } else {
-    $('#delBtn').onclick = async () => { if (!confirm('Delete this session and its recording?')) return; await api('/sessions/' + id, 'DELETE'); selected = null; d.innerHTML = '<div class="empty">Deleted.</div>'; refresh(); };
     startReplay(id);
   }
-  let logs = await api(`/sessions/${id}/logs`);
+  $('#delBtn').onclick = async () => {
+    if (!confirm(running ? 'Stop and delete this session, including its recording?' : 'Delete this session and its recording?')) return;
+    try {
+      cleanupDetail(); selected = null;
+      await api('/sessions/' + id, 'DELETE');
+      try { history.replaceState(null, '', location.pathname); } catch (_) {}
+      d.innerHTML = '<div class="empty">Deleted.</div>'; refresh();
+    } catch (e) { alert('Could not delete: ' + e.message); }
+  };
+  let logs = [];
+  try { logs = await api(`/sessions/${id}/logs`); } catch (_) { return; }
+  if (selected !== id) return;
   let tab = 'all';
   const t0 = new Date(s.createdAt).getTime();
   const render = () => {
