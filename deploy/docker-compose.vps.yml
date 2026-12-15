@@ -22,7 +22,7 @@ services:
       NOTIFY_WEBHOOK: ${NOTIFY_WEBHOOK:-}
       HUMAN_WAIT_SEC: "900"
       # Optional /v2/search: URL of a SearXNG instance
-      SEARXNG_URL: ${SEARXNG_URL:-}
+      SEARXNG_URL: http://127.0.0.1:8080   # the searxng service below shares rbbrowser's network
       REPO_TARBALL: https://codeload.github.com/raakaeshb/rbbrowser/tar.gz/refs/heads/main
     volumes:
       - data:/data
@@ -43,7 +43,38 @@ services:
         npm install --omit=dev --no-audit --no-fund
         command -v ffmpeg >/dev/null || (apt-get update -qq && apt-get install -y -qq ffmpeg >/dev/null 2>&1 && echo ffmpeg-ready) &
         exec node src/server.js
+
+  # Downloads the SearXNG config from this repo into a volume, then exits
+  searxng-config:
+    image: alpine:3.20
+    network_mode: bridge
+    restart: "no"
+    volumes:
+      - searxng_config:/cfg
+    command: ["sh", "-c", "wget -qO /cfg/settings.yml https://raw.githubusercontent.com/raakaeshb/rbbrowser/main/deploy/searxng/settings.yml && echo settings-ready"]
+
+  # Private web search engine (only reachable through rbbrowser)
+  searxng:
+    image: searxng/searxng:latest
+    container_name: rbbrowser-searxng
+    restart: unless-stopped
+    network_mode: "service:rbbrowser"
+    depends_on:
+      searxng-config:
+        condition: service_completed_successfully
+      rbbrowser:
+        condition: service_started
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-change-me-searxng-secret}
+      SEARXNG_BASE_URL: http://127.0.0.1:8080/
+    volumes:
+      - searxng_config:/etc/searxng
+      - searxng_cache:/var/cache/searxng
+    mem_limit: "768m"
+
 volumes:
+  searxng_config:
+  searxng_cache:
   data:
     name: rbbrowser_data
   npmcache:

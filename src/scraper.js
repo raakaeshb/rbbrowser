@@ -494,20 +494,56 @@ function getExtract(id) {
   return j ? { success: j.status !== 'failed', status: j.status, data: j.data, expiresAt: j.expiresAt, ...(j.error ? { error: j.error } : {}) } : null;
 }
 
-// ---------- search (optional, needs a SearXNG instance) ----------
+// ---------- search (self-hosted SearXNG) ----------
+const TBS = { 'qdr:h': 'day', 'qdr:d': 'day', 'qdr:w': 'week', 'qdr:m': 'month', 'qdr:y': 'year' };
+async function searx(q, { category, timeRange, lang, pageno }) {
+  const u = new URL(S.searxng + '/search');
+  u.searchParams.set('q', q);
+  u.searchParams.set('format', 'json');
+  if (category) u.searchParams.set('categories', category);
+  if (timeRange) u.searchParams.set('time_range', timeRange);
+  if (lang) u.searchParams.set('language', lang);
+  if (pageno) u.searchParams.set('pageno', String(pageno));
+  const r = await fetch(u, { signal: AbortSignal.timeout(25000) });
+  if (!r.ok) throw httpErr(502, 'search backend error ' + r.status);
+  return r.json();
+}
 async function search(opts) {
   if (!S.searxng) throw httpErr(501, 'search not configured: set SEARXNG_URL to a SearXNG instance with JSON output enabled');
   const q = String(opts.query || '').trim();
   if (!q) throw httpErr(400, 'query is required');
-  const limit = Math.min(parseInt(opts.limit || 5, 10), 50);
-  const r = await fetch(`${S.searxng}/search?format=json&q=${encodeURIComponent(q)}`, { signal: AbortSignal.timeout(20000) });
-  if (!r.ok) throw httpErr(502, 'search backend error ' + r.status);
-  const j = await r.json();
-  const web = (j.results || []).slice(0, limit).map((x) => ({ url: x.url, title: x.title, description: x.content }));
-  if (opts.scrapeOptions && Object.keys(opts.scrapeOptions).length) {
-    await Promise.all(web.map(async (w) => { try { Object.assign(w, publicDoc(await scrape({ ...opts.scrapeOptions, url: w.url }))); } catch (e) { w.error = e.message; } }));
+  const limit = Math.min(Math.max(parseInt(opts.limit || 5, 10), 1), 50);
+  const timeRange = TBS[opts.tbs] || (['day', 'week', 'month', 'year'].includes(opts.timeRange) ? opts.timeRange : undefined);
+  const lang = opts.lang || opts.location?.languages?.[0];
+  const sources = (Array.isArray(opts.sources) && opts.sources.length ? opts.sources : ['web']).map((x) => (typeof x === 'string' ? x : x.type));
+  const data = {};
+  const unresponsive = new Set();
+  for (const src of sources) {
+    const category = src === 'news' ? 'news' : src === 'images' ? 'images' : 'general';
+    const seen = new Set();
+    const items = [];
+    for (let page = 1; page <= 3 && items.length < limit; page++) {
+      const j = await searx(q, { category, timeRange, lang, pageno: page });
+      (j.unresponsive_engines || []).forEach((e) => unresponsive.add(Array.isArray(e) ? e[0] : e));
+      const before = items.length;
+      for (const x of j.results || []) {
+        if (!x.url || seen.has(x.url)) continue;
+        seen.add(x.url);
+        if (src === 'images') items.push({ url: x.img_src || x.url, title: x.title, imageUrl: x.img_src, sourceUrl: x.url });
+        else if (src === 'news') items.push({ url: x.url, title: x.title, snippet: x.content, date: x.publishedDate || null });
+        else items.push({ url: x.url, title: x.title, description: x.content, engines: x.engines });
+        if (items.length >= limit) break;
+      }
+      if (items.length === before) break;
+    }
+    data[src] = items;
   }
-  return { success: true, data: { web } };
+  if (data.web && opts.scrapeOptions && Object.keys(opts.scrapeOptions).length) {
+    await Promise.all(data.web.map(async (w) => { try { Object.assign(w, publicDoc(await scrape({ ...opts.scrapeOptions, url: w.url }))); } catch (e) { w.error = e.message; } }));
+  }
+  const out = { success: true, data };
+  if (unresponsive.size) out.warning = 'Some search engines did not answer: ' + [...unresponsive].join(', ');
+  return out;
 }
 
 async function shutdown() { try { if (browserP) await (await browserP).close(); } catch (_) {} }
