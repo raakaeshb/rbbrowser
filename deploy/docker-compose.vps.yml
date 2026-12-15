@@ -11,6 +11,14 @@ services:
       PORT: "3900"
       MAX_SESSIONS: "4"
       RETENTION_DAYS: "7"
+      SCRAPE_CONCURRENCY: "3"
+      CRAWL_MAX_PAGES: "500"
+      # Optional AI features (json/summary formats, /v2/extract): any OpenAI-compatible API, e.g. Moonshot/Kimi
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      # Optional /v2/search: URL of a SearXNG instance
+      SEARXNG_URL: ${SEARXNG_URL:-}
       REPO_TARBALL: https://codeload.github.com/raakaeshb/rbbrowser/tar.gz/refs/heads/main
     volumes:
       - data:/data

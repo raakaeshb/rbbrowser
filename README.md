@@ -18,6 +18,24 @@ logins in reusable "contexts".
 | Multi-tenant, billing, global regions | ❌ (single owner, one VPS) |
 | CAPTCHA solving / anti-bot "stealth" | ❌ not included |
 
+## Firecrawl-compatible tools (`/v2`)
+
+The same service also replicates Firecrawl's API, so the official `firecrawl-py` / `@mendable/firecrawl-js`
+SDKs work by pointing `api_url` at this server (auth: `Authorization: Bearer API_KEY`).
+
+| Endpoint | What it does |
+|---|---|
+| `POST /v2/scrape` | URL → `markdown`, `html`, `rawHtml`, `links`, `images`, `screenshot`, `json`*, `summary`*; `onlyMainContent`, `includeTags`, `excludeTags`, `waitFor`, `timeout`, `mobile`, `headers`, `actions` (wait/click/write/press/scroll) |
+| `POST /v2/map` | List a site's URLs (sitemap + homepage links), optional `search` ranking, `limit` |
+| `POST /v2/crawl` → `GET /v2/crawl/:id` | Async crawl with `limit`, `maxDiscoveryDepth`, `includePaths`/`excludePaths` (regex), `crawlEntireDomain`, `allowSubdomains`, `sitemap`, `delay`, `scrapeOptions`; obeys robots.txt; `GET /v2/crawl/:id/errors`, `DELETE` to cancel |
+| `POST /v2/extract` → `GET /v2/extract/:id` | LLM extraction across URLs (`prompt`, `schema`; `https://site/*` maps up to 10 pages)* |
+| `POST /v2/search` | Web search via your own SearXNG (`SEARXNG_URL`) |
+| `GET /v2/status` | Which optional features are on |
+
+\* needs `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` (any OpenAI-compatible API, e.g. Moonshot/Kimi `https://api.moonshot.ai/v1`).
+Not replicated: Firecrawl's paid proxies/anti-bot, caching (`maxAge`), webhooks, change tracking, branding.
+`examples/openclaw-skill/rbcrawl/SKILL.md` is a ready-made skill for OpenClaw agents.
+
 ## Run on your VPS (Docker)
 
 ```bash

@@ -123,6 +123,39 @@ api.delete('/contexts/:id', wrap(async (req, res) => {
 
 app.use('/v1', api);
 
+// ---------- Firecrawl-compatible API (v2) ----------
+const scraper = require('./scraper');
+const fc = express.Router();
+fc.use((req, res, next) => (validKey(keyFrom(req)) ? next() : res.status(401).json({ success: false, error: 'invalid API key' })));
+const fcWrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => {
+  res.status(e.status || 500).json({ success: false, error: e.message });
+});
+const httpBase = (req) => wsBase(req).replace(/^ws/, 'http');
+fc.post('/scrape', fcWrap(async (req, res) => res.json(await scraper.scrape(req.body || {}))));
+fc.post('/map', fcWrap(async (req, res) => res.json(await scraper.map(req.body || {}))));
+fc.post('/crawl', fcWrap(async (req, res) => {
+  const r = scraper.startCrawl(req.body || {});
+  res.json({ ...r, url: httpBase(req) + r.url });
+}));
+fc.get('/crawl/active', (_req, res) => res.json({ success: true, crawls: scraper.listCrawls().filter((c) => c.status === 'scraping') }));
+fc.get('/crawl/:id', (req, res) => {
+  const r = scraper.getCrawl(req.params.id, parseInt(req.query.skip || '0', 10), httpBase(req));
+  r ? res.json(r) : res.status(404).json({ success: false, error: 'crawl not found' });
+});
+fc.get('/crawl/:id/errors', (req, res) => {
+  const r = scraper.crawlErrors(req.params.id);
+  r ? res.json(r) : res.status(404).json({ success: false, error: 'crawl not found' });
+});
+fc.delete('/crawl/:id', (req, res) => res.json({ success: scraper.cancelCrawl(req.params.id), status: 'cancelled' }));
+fc.post('/extract', fcWrap(async (req, res) => res.json(scraper.startExtract(req.body || {}))));
+fc.get('/extract/:id', (req, res) => {
+  const r = scraper.getExtract(req.params.id);
+  r ? res.json(r) : res.status(404).json({ success: false, error: 'extract job not found' });
+});
+fc.post('/search', fcWrap(async (req, res) => res.json(await scraper.search(req.body || {}))));
+fc.get('/status', (_req, res) => res.json({ success: true, ...scraper.status() }));
+app.use('/v2', fc);
+
 // ---------- WebSockets: CDP proxy for agents, live view for humans ----------
 const server = http.createServer(app);
 const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 256 * 1024 * 1024 });
@@ -175,6 +208,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, async () => {
     console.log('[rbbrowser] shutting down…');
     await mgr.shutdown();
+    await require('./scraper').shutdown();
     process.exit(0);
   });
 }

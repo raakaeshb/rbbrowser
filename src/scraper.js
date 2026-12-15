@@ -1,0 +1,513 @@
+// Firecrawl-style tools (scrape, map, crawl, extract, search) on top of a shared headless Chrome.
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { chromium } = require('playwright-core');
+const TurndownService = require('turndown');
+const { gfm } = require('turndown-plugin-gfm');
+const config = require('./config');
+
+const READABILITY_SRC = fs.readFileSync(require.resolve('@mozilla/readability/Readability.js'), 'utf8');
+const CRAWL_DIR = path.join(config.dataDir, 'crawls');
+fs.mkdirSync(CRAWL_DIR, { recursive: true });
+
+const S = {
+  concurrency: parseInt(process.env.SCRAPE_CONCURRENCY || '3', 10),
+  crawlMaxPages: parseInt(process.env.CRAWL_MAX_PAGES || '500', 10),
+  llmBase: (process.env.LLM_BASE_URL || '').replace(/\/$/, ''),
+  llmKey: process.env.LLM_API_KEY || '',
+  llmModel: process.env.LLM_MODEL || '',
+  searxng: (process.env.SEARXNG_URL || '').replace(/\/$/, ''),
+  userAgentNote: 'rbbrowser',
+};
+
+const td = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced', bulletListMarker: '-' });
+td.use(gfm);
+td.remove(['script', 'style', 'noscript', 'iframe', 'svg', 'canvas', 'template']);
+
+const httpErr = (status, msg) => Object.assign(new Error(msg), { status });
+
+// ---------- shared browser + simple semaphore ----------
+let browserP = null;
+function getBrowser() {
+  if (!browserP) {
+    const args = ['--disable-dev-shm-usage', '--no-first-run'];
+    if (config.noSandbox || (process.getuid && process.getuid() === 0)) args.push('--no-sandbox');
+    browserP = chromium.launch({ executablePath: config.chromePath, headless: true, args }).then((b) => {
+      b.on('disconnected', () => { browserP = null; });
+      return b;
+    }).catch((e) => { browserP = null; throw e; });
+  }
+  return browserP;
+}
+let active = 0;
+const waiters = [];
+async function withSlot(fn) {
+  if (active >= S.concurrency) await new Promise((r) => waiters.push(r));
+  active++;
+  try { return await fn(); } finally { active--; const w = waiters.shift(); if (w) w(); }
+}
+
+function normFormats(formats) {
+  const list = Array.isArray(formats) && formats.length ? formats : ['markdown'];
+  const out = {};
+  for (const f of list) {
+    if (typeof f === 'string') out[f] = {};
+    else if (f && f.type) out[f.type] = f;
+  }
+  return out;
+}
+
+function checkUrl(u) {
+  let url;
+  try { url = new URL(u); } catch (_) { throw httpErr(400, 'invalid url'); }
+  if (!/^https?:$/.test(url.protocol)) throw httpErr(400, 'only http(s) urls are supported');
+  return url.toString();
+}
+
+// ---------- scrape ----------
+async function scrape(opts) {
+  const url = checkUrl(opts.url);
+  const formats = normFormats(opts.formats);
+  const onlyMain = opts.onlyMainContent !== false;
+  const timeout = Math.min(Math.max(parseInt(opts.timeout || 60000, 10), 1000), 300000);
+  const waitFor = Math.min(Math.max(parseInt(opts.waitFor || 0, 10), 0), 60000);
+
+  return withSlot(async () => {
+    const browser = await getBrowser();
+    const ctx = await browser.newContext({
+      viewport: formats.screenshot?.viewport || (opts.mobile ? { width: 390, height: 844 } : { width: 1366, height: 900 }),
+      isMobile: !!opts.mobile,
+      extraHTTPHeaders: opts.headers && typeof opts.headers === 'object' ? opts.headers : undefined,
+      ignoreHTTPSErrors: !!opts.skipTlsVerification,
+    });
+    try {
+      const page = await ctx.newPage();
+      if (!formats.screenshot) await page.route('**/*', (r) => (['media', 'font'].includes(r.request().resourceType()) ? r.abort() : r.continue()));
+      let res;
+      try {
+        res = await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+        await page.waitForLoadState('networkidle', { timeout: Math.min(8000, timeout) }).catch(() => {});
+      } catch (e) {
+        throw httpErr(408, 'page load failed: ' + e.message.split('\n')[0]);
+      }
+      if (waitFor) await page.waitForTimeout(waitFor);
+      for (const a of Array.isArray(opts.actions) ? opts.actions.slice(0, 50) : []) await runAction(page, a);
+
+      const rawHtml = formats.rawHtml ? await page.content() : null;
+      const extracted = await page.evaluate(({ readability, onlyMain, includeTags, excludeTags }) => {
+        const meta = {};
+        const m = (sel) => document.querySelector(sel)?.getAttribute('content') || undefined;
+        meta.title = document.title || m('meta[property="og:title"]');
+        meta.description = m('meta[name="description"]') || m('meta[property="og:description"]');
+        meta.language = document.documentElement.lang || undefined;
+        meta.keywords = m('meta[name="keywords"]');
+        meta.ogTitle = m('meta[property="og:title"]');
+        meta.ogDescription = m('meta[property="og:description"]');
+        meta.ogImage = m('meta[property="og:image"]');
+        meta.url = location.href;
+
+        const links = [...new Set([...document.querySelectorAll('a[href]')].map((a) => a.href).filter((h) => /^https?:/.test(h)))];
+        const linkTitles = {};
+        for (const a of document.querySelectorAll('a[href]')) if (/^https?:/.test(a.href) && !linkTitles[a.href]) linkTitles[a.href] = (a.textContent || '').trim().slice(0, 200);
+        const images = [...new Set([...document.querySelectorAll('img[src]')].map((i) => i.src).filter((s) => /^https?:/.test(s)))];
+
+        const doc = document.cloneNode(true);
+        // absolutise links and images in the copy
+        doc.querySelectorAll('a[href]').forEach((a, i) => { const orig = document.querySelectorAll('a[href]')[i]; if (orig) a.setAttribute('href', orig.href); });
+        doc.querySelectorAll('img[src]').forEach((im, i) => { const orig = document.querySelectorAll('img[src]')[i]; if (orig) im.setAttribute('src', orig.src); });
+        doc.querySelectorAll('script,style,noscript,iframe,svg,canvas,template,link,meta').forEach((n) => n.remove());
+        doc.querySelectorAll('img[src^="data:"]').forEach((n) => n.remove());
+        if (Array.isArray(excludeTags)) for (const s of excludeTags) { try { doc.querySelectorAll(s).forEach((n) => n.remove()); } catch (_) {} }
+        let html;
+        if (Array.isArray(includeTags) && includeTags.length) {
+          const parts = [];
+          for (const s of includeTags) { try { doc.querySelectorAll(s).forEach((n) => parts.push(n.outerHTML)); } catch (_) {} }
+          html = parts.join('\n');
+        } else if (onlyMain) {
+          let article = null;
+          try {
+            // eslint-disable-next-line no-new-func
+            const Readability = new Function(readability + '; return Readability;')();
+            article = new Readability(doc.cloneNode(true), { charThreshold: 200 }).parse();
+          } catch (_) {}
+          if (article && article.content && article.textContent && article.textContent.trim().length > 200) html = article.content;
+          else {
+            doc.querySelectorAll('header,nav,footer,aside,[role=navigation],[role=banner],[role=contentinfo],form').forEach((n) => n.remove());
+            html = (doc.querySelector('main') || doc.body || doc.documentElement).innerHTML;
+          }
+        } else {
+          html = (doc.body || doc.documentElement).innerHTML;
+        }
+        return { meta, links, linkTitles, images, html };
+      }, { readability: READABILITY_SRC, onlyMain, includeTags: opts.includeTags, excludeTags: opts.excludeTags });
+
+      const data = {};
+      let markdown = null;
+      if (formats.markdown || formats.json || formats.summary) markdown = td.turndown(extracted.html || '').replace(/\n{3,}/g, '\n\n').trim();
+      if (formats.markdown) data.markdown = markdown;
+      if (formats.html) data.html = extracted.html;
+      if (formats.rawHtml) data.rawHtml = rawHtml;
+      if (formats.links) data.links = extracted.links;
+      if (formats.images) data.images = extracted.images;
+      if (formats.screenshot) {
+        const buf = await page.screenshot({ fullPage: !!formats.screenshot.fullPage || opts.formats?.includes?.('screenshot@fullPage'), type: 'png' });
+        data.screenshot = 'data:image/png;base64,' + buf.toString('base64');
+      }
+      if (formats.json) data.json = await llmJson(markdown, formats.json.prompt, formats.json.schema, url);
+      if (formats.summary) data.summary = await llmText(`Summarize this web page in 3-6 sentences.\n\nURL: ${url}\n\n${markdown.slice(0, 60000)}`);
+
+      data.metadata = {
+        ...Object.fromEntries(Object.entries(extracted.meta).filter(([, v]) => v !== undefined)),
+        sourceURL: opts.url,
+        statusCode: res ? res.status() : null,
+        contentType: res ? (res.headers()['content-type'] || '').split(';')[0] : null,
+      };
+      if (res && res.status() >= 400) data.metadata.error = `HTTP ${res.status()}`;
+      data._linkTitles = extracted.linkTitles;
+      return data;
+    } finally {
+      await ctx.close().catch(() => {});
+    }
+  });
+}
+
+async function runAction(page, a) {
+  switch (a?.type) {
+    case 'wait': if (a.selector) await page.waitForSelector(a.selector, { timeout: 30000 }); else await page.waitForTimeout(Math.min(a.milliseconds || 1000, 30000)); break;
+    case 'click': await page.click(a.selector, { timeout: 15000 }); break;
+    case 'write': await page.keyboard.type(String(a.text || '')); break;
+    case 'press': await page.keyboard.press(a.key); break;
+    case 'scroll': await page.mouse.wheel(0, (a.direction === 'up' ? -1 : 1) * 2000); break;
+    case 'executeJavascript': await page.evaluate(String(a.script || '')); break;
+  }
+}
+
+const publicDoc = (d) => { const { _linkTitles, ...rest } = d; return rest; };
+
+// ---------- LLM (any OpenAI-compatible endpoint, e.g. Moonshot/Kimi) ----------
+function llmReady() { return S.llmBase && S.llmKey && S.llmModel; }
+async function llmCall(messages, json) {
+  if (!llmReady()) throw httpErr(501, 'LLM not configured: set LLM_BASE_URL, LLM_API_KEY and LLM_MODEL to use json/summary/extract');
+  const r = await fetch(`${S.llmBase}/chat/completions`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${S.llmKey}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: S.llmModel, messages, temperature: 0, ...(json ? { response_format: { type: 'json_object' } } : {}) }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw httpErr(502, 'LLM error: ' + (j.error?.message || r.status));
+  return j.choices?.[0]?.message?.content || '';
+}
+async function llmText(prompt) { return llmCall([{ role: 'user', content: prompt }], false); }
+async function llmJson(markdown, prompt, schema, url) {
+  const sys = 'You extract structured data from web pages. Reply with a single JSON object only.' + (schema ? ' It must match this JSON schema: ' + JSON.stringify(schema) : '');
+  const out = await llmCall([
+    { role: 'system', content: sys },
+    { role: 'user', content: `${prompt || 'Extract the key information from this page.'}\n\nPage (${url}):\n${String(markdown || '').slice(0, 60000)}` },
+  ], true);
+  try { return JSON.parse(out.replace(/^```(json)?|```$/g, '').trim()); } catch (_) { return { raw: out }; }
+}
+
+// ---------- robots.txt + sitemaps ----------
+const robotsCache = new Map();
+async function robotsFor(origin) {
+  if (robotsCache.has(origin)) return robotsCache.get(origin);
+  let rules = { disallow: [], allow: [], sitemaps: [] };
+  try {
+    const r = await fetch(origin + '/robots.txt', { signal: AbortSignal.timeout(8000) });
+    if (r.ok) {
+      let applies = false;
+      for (const raw of (await r.text()).split('\n')) {
+        const line = raw.split('#')[0].trim();
+        const [k, ...rest] = line.split(':');
+        const v = rest.join(':').trim();
+        const key = (k || '').toLowerCase();
+        if (key === 'user-agent') applies = v === '*';
+        else if (key === 'sitemap' && v) rules.sitemaps.push(v);
+        else if (applies && key === 'disallow' && v) rules.disallow.push(v);
+        else if (applies && key === 'allow' && v) rules.allow.push(v);
+      }
+    }
+  } catch (_) {}
+  robotsCache.set(origin, rules);
+  return rules;
+}
+function robotsAllowed(rules, url) {
+  const p = new URL(url).pathname;
+  const match = (pat) => { const re = new RegExp('^' + pat.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\\\$$/, '$')); return re.test(p); };
+  const dis = rules.disallow.filter(match).sort((a, b) => b.length - a.length)[0];
+  const al = rules.allow.filter(match).sort((a, b) => b.length - a.length)[0];
+  return !dis || (al && al.length >= dis.length);
+}
+async function sitemapUrls(origin, max = 5000) {
+  const rules = await robotsFor(origin);
+  const queue = rules.sitemaps.length ? [...rules.sitemaps] : [origin + '/sitemap.xml'];
+  const seen = new Set();
+  const urls = [];
+  while (queue.length && seen.size < 20 && urls.length < max) {
+    const sm = queue.shift();
+    if (seen.has(sm)) continue;
+    seen.add(sm);
+    try {
+      const r = await fetch(sm, { signal: AbortSignal.timeout(10000) });
+      if (!r.ok) continue;
+      const xml = await r.text();
+      const locs = [...xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)].map((m) => m[1].replace(/&amp;/g, '&'));
+      if (/<sitemapindex/i.test(xml)) queue.push(...locs);
+      else urls.push(...locs);
+    } catch (_) {}
+  }
+  return urls.slice(0, max);
+}
+
+function cleanUrl(u, ignoreQuery) {
+  const x = new URL(u);
+  x.hash = '';
+  if (ignoreQuery) x.search = '';
+  return x.toString();
+}
+function sameSite(u, base, includeSubdomains) {
+  const h = new URL(u).hostname.replace(/^www\./, '');
+  const b = new URL(base).hostname.replace(/^www\./, '');
+  return h === b || (includeSubdomains && h.endsWith('.' + b));
+}
+
+// ---------- map ----------
+async function map(opts) {
+  const url = checkUrl(opts.url);
+  const limit = Math.min(parseInt(opts.limit || 5000, 10), 100000);
+  const includeSubdomains = opts.includeSubdomains !== false;
+  const ignoreQuery = opts.ignoreQueryParameters !== false;
+  const sitemapMode = opts.sitemap || 'include';
+  const origin = new URL(url).origin;
+  const found = new Map();
+  const add = (u, title) => {
+    try {
+      if (!/^https?:/.test(u) || !sameSite(u, url, includeSubdomains)) return;
+      const c = cleanUrl(u, ignoreQuery);
+      if (!found.has(c)) found.set(c, { url: c, ...(title ? { title } : {}) });
+      else if (title && !found.get(c).title) found.get(c).title = title;
+    } catch (_) {}
+  };
+  if (sitemapMode !== 'skip') for (const u of await sitemapUrls(origin)) add(u);
+  if (sitemapMode !== 'only') {
+    add(url);
+    try {
+      const d = await scrape({ url, formats: ['links'], timeout: opts.timeout || 45000 });
+      for (const l of d.links || []) add(l, d._linkTitles?.[l]);
+    } catch (_) {}
+  }
+  let links = [...found.values()];
+  if (opts.search) {
+    const terms = String(opts.search).toLowerCase().split(/\s+/).filter(Boolean);
+    const score = (l) => terms.reduce((s, t) => s + (l.url.toLowerCase().includes(t) ? 2 : 0) + ((l.title || '').toLowerCase().includes(t) ? 1 : 0), 0);
+    links = links.map((l) => [score(l), l]).sort((a, b) => b[0] - a[0]).map(([, l]) => l);
+  }
+  return { success: true, links: links.slice(0, limit) };
+}
+
+// ---------- crawl (async job) ----------
+const crawls = new Map();
+function crawlMetaFile(id) { return path.join(CRAWL_DIR, id + '.json'); }
+function crawlDataFile(id) { return path.join(CRAWL_DIR, id + '.ndjson'); }
+function saveCrawl(job) {
+  const { queue, seen, cancelled, ...meta } = job;
+  fs.writeFileSync(crawlMetaFile(job.id), JSON.stringify(meta));
+}
+
+function startCrawl(opts) {
+  const url = checkUrl(opts.url);
+  const id = crypto.randomUUID();
+  const job = {
+    id, url, status: 'scraping', total: 0, completed: 0, creditsUsed: 0,
+    createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
+    options: {
+      limit: Math.min(parseInt(opts.limit || 100, 10), S.crawlMaxPages),
+      maxDiscoveryDepth: opts.maxDiscoveryDepth ?? opts.maxDepth ?? 10,
+      includePaths: opts.includePaths || [], excludePaths: opts.excludePaths || [],
+      crawlEntireDomain: !!opts.crawlEntireDomain, allowSubdomains: !!opts.allowSubdomains,
+      ignoreQueryParameters: !!opts.ignoreQueryParameters, regexOnFullURL: !!opts.regexOnFullURL,
+      sitemap: opts.sitemap || 'include', delay: Math.min(parseFloat(opts.delay || 0), 30),
+      maxConcurrency: Math.min(Math.max(parseInt(opts.maxConcurrency || 2, 10), 1), S.concurrency),
+      scrapeOptions: opts.scrapeOptions || {},
+    },
+    errors: [], robotsBlocked: [],
+  };
+  fs.writeFileSync(crawlDataFile(id), '');
+  crawls.set(id, job);
+  saveCrawl(job);
+  runCrawl(job).catch((e) => { job.status = 'failed'; job.error = e.message; saveCrawl(job); });
+  return { success: true, id, url: `/v2/crawl/${id}` };
+}
+
+async function runCrawl(job) {
+  const o = job.options;
+  const start = new URL(job.url);
+  const basePath = start.pathname.replace(/[^/]*$/, '');
+  const rules = await robotsFor(start.origin);
+  const inc = o.includePaths.map((p) => new RegExp(p));
+  const exc = o.excludePaths.map((p) => new RegExp(p));
+  const allowed = (u) => {
+    const x = new URL(u);
+    if (!sameSite(u, job.url, o.allowSubdomains)) return false;
+    if (!o.crawlEntireDomain && !x.pathname.startsWith(basePath)) return false;
+    const target = o.regexOnFullURL ? u : x.pathname;
+    if (inc.length && !inc.some((r) => r.test(target))) return false;
+    if (exc.some((r) => r.test(target))) return false;
+    if (/\.(jpg|jpeg|png|gif|webp|svg|ico|css|js|zip|gz|mp4|mp3|woff2?|ttf|exe|dmg)(\?|$)/i.test(x.pathname)) return false;
+    return true;
+  };
+  job.seen = new Set();
+  job.queue = [];
+  const enqueue = (u, depth) => {
+    let c;
+    try { c = cleanUrl(u, o.ignoreQueryParameters); } catch (_) { return; }
+    if (job.seen.has(c) || job.seen.size >= o.limit * 5 || !allowed(c)) return;
+    job.seen.add(c);
+    job.queue.push({ url: c, depth });
+  };
+  if (o.sitemap !== 'only') enqueue(job.url, 0);
+  if (o.sitemap !== 'skip') for (const u of await sitemapUrls(start.origin, o.limit * 5)) enqueue(u, 0);
+
+  const out = fs.createWriteStream(crawlDataFile(job.id), { flags: 'a' });
+  const worker = async () => {
+    while (!job.cancelled && job.completed < o.limit) {
+      const item = job.queue.shift();
+      if (!item) {
+        if (job.inFlight > 0) { await new Promise((r) => setTimeout(r, 300)); continue; }
+        return;
+      }
+      if (!robotsAllowed(rules, item.url)) { job.robotsBlocked.push(item.url); continue; }
+      job.inFlight = (job.inFlight || 0) + 1;
+      job.total = Math.min(job.completed + job.queue.length + job.inFlight, o.limit);
+      try {
+        const so = o.scrapeOptions;
+        const fm = normFormats(so.formats);
+        const base = Array.isArray(so.formats) && so.formats.length ? so.formats : ['markdown'];
+        const d = await scrape({ ...so, url: item.url, formats: fm.links ? base : [...base, 'links'] });
+        if (item.depth < o.maxDiscoveryDepth) for (const l of d.links || []) enqueue(l, item.depth + 1);
+        if (!fm.links) delete d.links;
+        if (job.completed < o.limit) {
+          job.completed++;
+          job.creditsUsed++;
+          out.write(JSON.stringify(publicDoc(d)) + '\n');
+        }
+      } catch (e) {
+        job.errors.push({ url: item.url, error: e.message });
+      } finally {
+        job.inFlight--;
+      }
+      job.total = Math.min(job.completed + job.queue.length + job.inFlight, o.limit);
+      if (o.delay) await new Promise((r) => setTimeout(r, o.delay * 1000));
+    }
+  };
+  await Promise.all(Array.from({ length: o.maxConcurrency }, worker));
+  await new Promise((r) => out.end(r));
+  job.total = job.completed;
+  job.status = job.cancelled ? 'cancelled' : 'completed';
+  job.completedAt = new Date().toISOString();
+  delete job.queue; delete job.seen;
+  saveCrawl(job);
+}
+
+function getCrawl(id, skip = 0, base = '') {
+  let job = crawls.get(id);
+  if (!job) {
+    try { job = JSON.parse(fs.readFileSync(crawlMetaFile(id), 'utf8')); } catch (_) { return null; }
+  }
+  let docs = [];
+  try { docs = fs.readFileSync(crawlDataFile(id), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch (_) {}
+  // keep responses under ~10 MB by paging
+  const page = [];
+  let size = 0;
+  let i = skip;
+  for (; i < docs.length; i++) {
+    const s = JSON.stringify(docs[i]).length;
+    if (page.length && size + s > 10 * 1024 * 1024) break;
+    page.push(docs[i]);
+    size += s;
+  }
+  return {
+    success: true, status: job.status, total: job.total, completed: job.completed, creditsUsed: job.creditsUsed,
+    expiresAt: job.expiresAt, next: i < docs.length ? `${base}/v2/crawl/${id}?skip=${i}` : null, data: page,
+    ...(job.error ? { error: job.error } : {}),
+  };
+}
+function crawlErrors(id) {
+  const job = crawls.get(id) || (() => { try { return JSON.parse(fs.readFileSync(crawlMetaFile(id), 'utf8')); } catch (_) { return null; } })();
+  if (!job) return null;
+  return { errors: job.errors || [], robotsBlocked: job.robotsBlocked || [] };
+}
+function cancelCrawl(id) {
+  const job = crawls.get(id);
+  if (!job || job.status !== 'scraping') return false;
+  job.cancelled = true;
+  return true;
+}
+function listCrawls() {
+  return fs.readdirSync(CRAWL_DIR).filter((f) => f.endsWith('.json')).map((f) => {
+    try { const j = crawls.get(f.slice(0, -5)) || JSON.parse(fs.readFileSync(path.join(CRAWL_DIR, f), 'utf8')); return { id: j.id, url: j.url, status: j.status, completed: j.completed, createdAt: j.createdAt }; } catch (_) { return null; }
+  }).filter(Boolean).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+}
+function cleanupCrawls() {
+  for (const f of fs.readdirSync(CRAWL_DIR)) {
+    const p = path.join(CRAWL_DIR, f);
+    try { if (Date.now() - fs.statSync(p).mtimeMs > config.retentionDays * 86400000) fs.rmSync(p, { force: true }); } catch (_) {}
+  }
+}
+setInterval(cleanupCrawls, 3600 * 1000).unref();
+
+// ---------- extract (async job) ----------
+const extracts = new Map();
+function startExtract(opts) {
+  if (!llmReady()) throw httpErr(501, 'LLM not configured: set LLM_BASE_URL, LLM_API_KEY and LLM_MODEL');
+  const urls = (Array.isArray(opts.urls) ? opts.urls : []).slice(0, 25);
+  if (!urls.length) throw httpErr(400, 'urls is required');
+  const id = crypto.randomUUID();
+  const job = { id, status: 'processing', data: null, expiresAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString() };
+  extracts.set(id, job);
+  (async () => {
+    const pages = [];
+    for (const u of urls) {
+      let targets = [u];
+      if (/\/\*$/.test(u)) targets = (await map({ url: u.replace(/\/\*$/, '/'), limit: 10 })).links.map((l) => l.url);
+      for (const t of targets) {
+        try { pages.push({ url: t, markdown: (await scrape({ url: t, formats: ['markdown'] })).markdown }); } catch (e) { pages.push({ url: t, error: e.message }); }
+      }
+    }
+    const per = Math.floor(60000 / Math.max(pages.length, 1));
+    const combined = pages.map((p) => `## ${p.url}\n${p.markdown ? p.markdown.slice(0, per) : '(failed: ' + p.error + ')'}`).join('\n\n');
+    job.data = await llmJson(combined, opts.prompt, opts.schema, urls.join(', '));
+    job.sources = pages.map((p) => p.url);
+    job.status = 'completed';
+  })().catch((e) => { job.status = 'failed'; job.error = e.message; });
+  return { success: true, id };
+}
+function getExtract(id) {
+  const j = extracts.get(id);
+  return j ? { success: j.status !== 'failed', status: j.status, data: j.data, expiresAt: j.expiresAt, ...(j.error ? { error: j.error } : {}) } : null;
+}
+
+// ---------- search (optional, needs a SearXNG instance) ----------
+async function search(opts) {
+  if (!S.searxng) throw httpErr(501, 'search not configured: set SEARXNG_URL to a SearXNG instance with JSON output enabled');
+  const q = String(opts.query || '').trim();
+  if (!q) throw httpErr(400, 'query is required');
+  const limit = Math.min(parseInt(opts.limit || 5, 10), 50);
+  const r = await fetch(`${S.searxng}/search?format=json&q=${encodeURIComponent(q)}`, { signal: AbortSignal.timeout(20000) });
+  if (!r.ok) throw httpErr(502, 'search backend error ' + r.status);
+  const j = await r.json();
+  const web = (j.results || []).slice(0, limit).map((x) => ({ url: x.url, title: x.title, description: x.content }));
+  if (opts.scrapeOptions && Object.keys(opts.scrapeOptions).length) {
+    await Promise.all(web.map(async (w) => { try { Object.assign(w, publicDoc(await scrape({ ...opts.scrapeOptions, url: w.url }))); } catch (e) { w.error = e.message; } }));
+  }
+  return { success: true, data: { web } };
+}
+
+async function shutdown() { try { if (browserP) await (await browserP).close(); } catch (_) {} }
+
+module.exports = {
+  scrape: async (o) => ({ success: true, data: publicDoc(await scrape(o)) }),
+  map, startCrawl, getCrawl, crawlErrors, cancelCrawl, listCrawls, startExtract, getExtract, search, shutdown,
+  status: () => ({ llm: !!llmReady(), search: !!S.searxng, concurrency: S.concurrency, crawlMaxPages: S.crawlMaxPages }),
+};
