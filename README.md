@@ -37,6 +37,12 @@ SDKs work by pointing `api_url` at this server (auth: `Authorization: Bearer API
 Not replicated: Firecrawl's paid proxies/anti-bot, caching (`maxAge`), webhooks, change tracking, branding.
 `examples/openclaw-skill/rbcrawl/SKILL.md` is a ready-made skill for OpenClaw agents.
 
+## Change monitor, memory, reports
+
+- `POST /v2/monitors` – watch a page on a schedule; diff, `keywords`/`number` rules, ntfy alerts; `GET /v2/monitors/changes`; dashboard page `/monitors.html`.
+- `POST /v2/memory` (+ `/search`) – semantic memory in Qdrant with local `bge-small-en-v1.5` embeddings (TEI); shared or per-agent private; ingest text, URLs or files by path.
+- `POST /v2/render` – markdown → PDF/DOCX/PNG/HTML with letterhead, tables and ```chart``` blocks (Chart.js); saved to `REPORTS_DIR`.
+
 ## Run on your VPS (Docker)
 
 ```bash

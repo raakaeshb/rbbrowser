@@ -9,7 +9,10 @@
   "license": "MIT",
   "dependencies": {
     "@mozilla/readability": "^0.6.0",
+    "chart.js": "^4.6.3",
     "express": "^4.22.3",
+    "html-to-docx": "^2.0.0",
+    "marked": "^18.4.2",
     "playwright-core": "^1.66.0",
     "turndown": "^7.2.5",
     "turndown-plugin-gfm": "^1.0.2",

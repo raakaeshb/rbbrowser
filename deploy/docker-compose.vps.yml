@@ -33,12 +33,19 @@ services:
       DOCLING_URL: http://127.0.0.1:5001   # the docling service below (PDF/Word/Excel/PowerPoint reader)
       PARSE_TIMEOUT_SEC: "900"
       MEDIA_DIR: /oc-media
+      # Reports are written here; agents see them under /workspace/reports
+      REPORTS_DIR: /oc-reports
+      REPORT_BRAND: rbclaw
+      # Long-term memory (services below share rbbrowser's network)
+      QDRANT_URL: http://127.0.0.1:6333
+      EMBED_URL: http://127.0.0.1:8081
       REPO_TARBALL: https://codeload.github.com/raakaeshb/rbbrowser/tar.gz/refs/heads/main
     volumes:
       - data:/data
       - npmcache:/root/.npm
       # OpenClaw's media folder (files you send the agents), read-only, so /v2/parse can open them by path
       - /root/.openclaw/workspace/media:/oc-media:ro
+      - /root/.openclaw/workspace/reports:/oc-reports
     network_mode: bridge          # same network as the OpenClaw sandbox containers
     shm_size: "1gb"
     mem_limit: "4g"
@@ -101,7 +108,38 @@ services:
       OMP_NUM_THREADS: "2"
     mem_limit: "4g"
 
+  # Long-term memory database
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: rbbrowser-qdrant
+    restart: unless-stopped
+    network_mode: "service:rbbrowser"
+    depends_on:
+      rbbrowser:
+        condition: service_started
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    mem_limit: "1g"
+
+  # Embedding model for memory search (BAAI/bge-small-en-v1.5 on CPU)
+  embeddings:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-latest
+    container_name: rbbrowser-embeddings
+    restart: unless-stopped
+    network_mode: "service:rbbrowser"
+    depends_on:
+      rbbrowser:
+        condition: service_started
+    command: ["--model-id", "BAAI/bge-small-en-v1.5", "--port", "8081", "--max-client-batch-size", "64"]
+    volumes:
+      - embed_cache:/data
+    mem_limit: "1g"
+
 volumes:
+  qdrant_data:
+  embed_cache:
   searxng_config:
   searxng_cache:
   data:

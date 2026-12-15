@@ -1,6 +1,6 @@
 ---
 name: rbcrawl
-description: Search the web, read documents (PDF, Word, Excel, PowerPoint, scans), turn web pages into clean markdown, list a site's pages, crawl a whole site, or pull structured data from pages, using our self-hosted Firecrawl-compatible service (rbbrowser). Use whenever you need the content of a web page or website.
+description: Watch web pages for changes, remember and search notes by meaning, make PDF/Word reports with charts, search the web, read documents (PDF, Word, Excel, PowerPoint, scans), turn web pages into clean markdown, list a site's pages, crawl a whole site, or pull structured data from pages, using our self-hosted Firecrawl-compatible service (rbbrowser). Use whenever you need the content of a web page or website.
 ---
 
 # rbcrawl: web pages → clean data
@@ -123,3 +123,49 @@ If a site drops the connection (`ERR_HTTP2_PROTOCOL_ERROR`) or returns "Access D
 there is no CAPTCHA for Rakesh to solve. Switch to a source from this table instead of retrying.
 
 Files Rakesh sends you can contain personal details: keep extracted text in your workspace only, never in shared notes, Drive or public links.
+
+## Watch pages for changes (`/v2/monitors`)
+
+Register a page once; the server checks it on a schedule and alerts Rakesh (ntfy) when it changes. No tokens are spent until something changes.
+
+```
+POST /v2/monitors {"name": "SEBI circulars", "url": "https://www.sebi.gov.in/...", "agent": "<you>",
+                   "intervalMin": 60, "keywords": ["settlement", "margin"], "query": "circulars list"}
+POST /v2/monitors {"name": "INFY price", "url": "https://www.google.com/finance/quote/INFY:NSE", "agent": "<you>",
+                   "intervalMin": 30, "number": {"label": "INFY", "below": 1500}}
+```
+- `keywords`: alert only when new lines mention them. `number`: alert when the value crosses `below`/`above` (or on any change if no threshold).
+- `query`: watch only the part of the page about this. `ignore`: regex for noisy lines (times, view counts).
+- What changed: `GET /v2/monitors/changes?since=<ms>&agent=<you>`. Manage with `GET/PATCH/DELETE /v2/monitors/{id}`; `POST /v2/monitors/{id}/check` checks now.
+- Minimum interval is 15 minutes. Don't create duplicates: `GET /v2/monitors?agent=<you>` first. Use sources from the "Known sources" table.
+
+## Long-term memory (`/v2/memory`)
+
+Save anything worth keeping and search it by meaning later, instead of loading big files into every call.
+```
+POST /v2/memory {"text": "...", "title": "...", "agent": "<you>", "tags": ["settlement"]}       # shared with all agents
+POST /v2/memory {"text": "...", "agent": "<you>", "private": true}                             # only you
+POST /v2/memory {"url": "https://...", "agent": "<you>"}   or   {"path": "/workspace/media/...pdf", ...}
+POST /v2/memory/search {"query": "what did we find about T+1 fails?", "agent": "<you>", "limit": 5}
+```
+- Search returns the best matching snippets (shared + your private ones) with `score`, `title`, `source`, `docId`.
+- `GET /v2/memory?agent=<you>` lists, `GET /v2/memory/{docId}` reads all of it, `DELETE /v2/memory/{docId}` forgets.
+- Identical text is stored once. Before answering from memory, check `createdAt`: facts may be stale.
+- Personal details from files Rakesh sends: save them with `"private": true` only.
+
+## Reports and documents (`/v2/render`)
+
+Turn markdown into a polished PDF (default), Word (`docx`), PNG or HTML, with an rbclaw letterhead, tables and charts.
+```
+POST /v2/render {"markdown": "## Summary\n...", "title": "Settlement Review", "subtitle": "FY26 H1",
+                 "author": "Valmiki", "format": "pdf"}
+→ {"path": "/workspace/reports/Settlement-Review-2026-12-16-ab12.pdf", "pages": 2, ...}
+```
+Charts: a fenced block with language `chart` and JSON:
+````
+```chart
+{"type": "bar", "title": "Breaks per month", "labels": ["Jul","Aug"], "series": [{"name": "FY26", "values": [30, 26]}], "caption": "Source: ..."}
+```
+````
+Types: `bar`, `line`, `pie`, `doughnut` (+ `"horizontal": true`, `"yLabel"`, `"beginAtZero": false`), or a full Chart.js config.
+Options: `"landscape": true`, `"letterhead": false`, `"filename"`, `"inline": true` (also returns base64). Send the file at `path` to Rakesh.

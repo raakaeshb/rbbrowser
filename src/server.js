@@ -190,6 +190,41 @@ fc.get('/extract/:id', (req, res) => {
 });
 fc.post('/search', fcWrap(async (req, res) => res.json(await scraper.search(req.body || {}))));
 fc.get('/status', (_req, res) => res.json({ success: true, ...scraper.status() }));
+// ---------- reports & documents ----------
+const { render } = require('./render');
+fc.post('/render', fcWrap(async (req, res) => { req.setTimeout(5 * 60 * 1000); res.json(await render(req.body || {}, scraper.getBrowser)); }));
+
+// ---------- long-term memory ----------
+const memory = require('./memory');
+fc.post('/memory', fcWrap(async (req, res) => {
+  const b = req.body || {};
+  let text = b.text;
+  let title = b.title;
+  let source = b.source || null;
+  if (!text && b.url) {
+    const d = (await scraper.scrape({ url: b.url, formats: ['markdown'], query: b.query })).data;
+    text = d.markdown; title = title || d.metadata?.title; source = source || b.url;
+  } else if (!text && b.path) {
+    const d = (await scraper.parse({ path: b.path })).data;
+    text = d.markdown; title = title || d.metadata?.filename; source = source || b.path;
+  }
+  res.status(201).json({ success: true, ...(await memory.add({ text, title, agent: b.agent, private: b.private, tags: b.tags, source })) });
+}));
+fc.post('/memory/search', fcWrap(async (req, res) => res.json({ success: true, results: await memory.search(req.body || {}) })));
+fc.get('/memory/status', fcWrap(async (_req, res) => res.json({ success: true, ...(await memory.status()) })));
+fc.get('/memory', fcWrap(async (req, res) => res.json({ success: true, memories: await memory.list({ agent: req.query.agent, spaces: req.query.space ? [req.query.space] : undefined, tags: req.query.tag ? [req.query.tag] : undefined, limit: req.query.limit }) })));
+fc.get('/memory/:id', fcWrap(async (req, res) => { const m = await memory.get(req.params.id); m ? res.json({ success: true, memory: m }) : res.status(404).json({ success: false, error: 'memory not found' }); }));
+fc.delete('/memory/:id', fcWrap(async (req, res) => res.json({ success: await memory.remove(req.params.id) })));
+
+// ---------- change monitor ----------
+const monitor = require('./monitor');
+fc.post('/monitors', fcWrap(async (req, res) => res.status(201).json({ success: true, monitor: monitor.create(req.body || {}) })));
+fc.get('/monitors', (req, res) => res.json({ success: true, monitors: monitor.list(req.query.agent) }));
+fc.get('/monitors/changes', (req, res) => res.json({ success: true, changes: monitor.feed(parseInt(req.query.since || '0', 10), req.query.agent) }));
+fc.get('/monitors/:id', (req, res) => { const m = monitor.get(req.params.id); m ? res.json({ success: true, monitor: m }) : res.status(404).json({ success: false, error: 'monitor not found' }); });
+fc.patch('/monitors/:id', (req, res) => { const m = monitor.update(req.params.id, req.body || {}); m ? res.json({ success: true, monitor: m }) : res.status(404).json({ success: false, error: 'monitor not found' }); });
+fc.delete('/monitors/:id', (req, res) => res.json({ success: monitor.remove(req.params.id) }));
+fc.post('/monitors/:id/check', fcWrap(async (req, res) => { const m = await monitor.check(req.params.id, { manual: true }); m ? res.json({ success: true, monitor: monitor.get(req.params.id) }) : res.status(404).json({ success: false, error: 'monitor not found' }); }));
 app.use('/v2', fc);
 
 // ---------- WebSockets: CDP proxy for agents, live view for humans ----------

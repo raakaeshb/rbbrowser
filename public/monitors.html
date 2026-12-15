@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rbbrowser · monitors</title>
+<style>
+  :root { --bg:#0f1115; --panel:#171a21; --line:#262a33; --text:#e6e8ec; --mute:#8b93a1; --acc:#5b9cff; --ok:#3fb950; --warn:#d29922; --err:#f85149; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--panel); position:sticky; top:0; z-index:2; }
+  header h1 { font-size:16px; margin:0; } header a { color:var(--acc); text-decoration:none; }
+  button, input, select { font:inherit; color:var(--text); background:#1f2430; border:1px solid var(--line); border-radius:6px; padding:6px 10px; }
+  button { cursor:pointer; } button.primary { background:var(--acc); border-color:var(--acc); color:#fff; } button.danger { color:var(--err); }
+  button.armed { background:var(--err); border-color:var(--err); color:#fff; }
+  main { padding:14px; max-width:900px; margin:0 auto; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px; margin-bottom:10px; }
+  .card.sel { border-color:var(--acc); }
+  .top { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .name { font-weight:600; } .url { color:var(--mute); font-size:12px; word-break:break-all; }
+  .meta { color:var(--mute); font-size:12px; margin-top:4px; }
+  .badge { font-size:11px; padding:1px 7px; border-radius:10px; border:1px solid currentColor; }
+  .ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--err); } .mute { color:var(--mute); }
+  .row { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
+  form { display:grid; gap:8px; } form input { width:100%; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .chg { border-top:1px solid #1d2028; padding:6px 0; font-size:13px; }
+  .add { color:#7ee787; } .rem { color:#ff9b93; text-decoration:line-through; }
+  .hint { color:var(--mute); font-size:12px; }
+  .toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:#1f2430; border:1px solid var(--line); padding:10px 16px; border-radius:8px; z-index:50; }
+  details summary { cursor:pointer; color:var(--acc); }
+</style>
+</head>
+<body>
+<header><h1>Monitors</h1><span style="flex:1"></span><a href="/">← Browser</a></header>
+<main>
+  <details class="card" id="addBox"><summary>+ Watch a page</summary>
+    <form id="addForm" style="margin-top:10px">
+      <input id="fName" placeholder="Name, e.g. SEBI circulars">
+      <input id="fUrl" placeholder="https://..." required inputmode="url">
+      <div class="grid2"><input id="fEvery" type="number" min="15" value="60" placeholder="Every (minutes)"><input id="fKw" placeholder="Only alert on words (comma separated)"></div>
+      <input id="fQuery" placeholder="Only watch the part about… (optional)">
+      <div class="grid2"><input id="fLabel" placeholder="Number label, e.g. Price (optional)"><input id="fBelow" type="number" step="any" placeholder="Alert if below (optional)"></div>
+      <button class="primary">Start watching</button>
+      <div class="hint">Checks use a plain page request first, so they rarely trigger bot checks. Alerts go to your ntfy app.</div>
+    </form>
+  </details>
+  <div id="list"><div class="hint">Loading…</div></div>
+</main>
+<script>
+let KEY = '';
+try { KEY = localStorage.getItem('rbb_key') || ''; } catch (_) {}
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
+const ago = (iso) => { if (!iso) return 'never'; const s = Math.round((Date.now() - new Date(iso)) / 1000); return s < 60 ? s + 's ago' : s < 3600 ? Math.round(s / 60) + 'm ago' : s < 86400 ? Math.round(s / 3600) + 'h ago' : Math.round(s / 86400) + 'd ago'; };
+function toast(t) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), 3000); }
+let armed = { k: null, until: 0 };
+function confirmTap(k, b) { if (armed.k === k && Date.now() < armed.until) { armed = { k: null, until: 0 }; return true; } armed = { k, until: Date.now() + 5000 }; const o = b.textContent; b.textContent = 'Tap again'; b.classList.add('armed'); setTimeout(() => { b.textContent = o; b.classList.remove('armed'); }, 5000); return false; }
+async function api(p, method = 'GET', body) {
+  const r = await fetch('/v2' + p, { method, headers: { authorization: 'Bearer ' + KEY, 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.success === false) throw new Error(j.error || r.statusText);
+  return j;
+}
+let open = location.hash.slice(1) || null;
+async function load() {
+  if (!KEY) { $('#list').innerHTML = '<div class="hint">Log in on the <a href="/">browser dashboard</a> first.</div>'; return; }
+  const { monitors } = await api('/monitors');
+  if (!monitors.length) { $('#list').innerHTML = '<div class="hint">No pages watched yet. Tap “+ Watch a page”, or let your agents add them.</div>'; return; }
+  $('#list').innerHTML = monitors.map((m) => {
+    const st = m.paused ? '<span class="badge mute">paused</span>' : m.failures ? `<span class="badge bad">failing ×${m.failures}</span>` : '<span class="badge ok">watching</span>';
+    const rules = [m.query && `about “${esc(m.query)}”`, m.keywords.length && `words: ${esc(m.keywords.join(', '))}`, m.number && `${esc(m.number.label || 'number')}${m.number.below !== null ? ' < ' + m.number.below : ''}${m.number.above !== null ? ' > ' + m.number.above : ''}${m.lastValue !== null ? ' (now ' + m.lastValue + ')' : ''}`].filter(Boolean).join(' · ');
+    return `<div class="card ${m.id === open ? 'sel' : ''}" id="${m.id}">
+      <div class="top"><span class="name">${esc(m.name)}</span>${st}<span class="mute" style="font-size:12px">${esc(m.agent)}</span></div>
+      <div class="url">${esc(m.url)}</div>
+      <div class="meta">every ${m.intervalMin} min · checked ${ago(m.lastCheck)} · changed ${ago(m.lastChange)} · ${m.changes} changes${rules ? ' · ' + rules : ''}</div>
+      ${m.lastError ? `<div class="meta bad">${esc(m.lastError)}</div>` : ''}
+      <div class="row"><button data-act="check" data-id="${m.id}">Check now</button><button data-act="${m.paused ? 'resume' : 'pause'}" data-id="${m.id}">${m.paused ? 'Resume' : 'Pause'}</button><button data-act="open" data-id="${m.id}">${m.id === open ? 'Hide' : 'Changes'}</button><button class="danger" data-act="del" data-id="${m.id}">Delete</button></div>
+      <div id="chg-${m.id}"></div></div>`;
+  }).join('');
+  document.querySelectorAll('[data-act]').forEach((b) => b.onclick = () => act(b.dataset.act, b.dataset.id, b));
+  if (open && monitors.some((m) => m.id === open)) showChanges(open);
+}
+async function showChanges(id) {
+  const { monitor } = await api('/monitors/' + id);
+  const box = $('#chg-' + id);
+  if (!box) return;
+  box.innerHTML = monitor.recentChanges.length ? monitor.recentChanges.map((c) => `<div class="chg"><div class="mute">${new Date(c.t).toLocaleString()}${c.alert ? ' · alerted' : ''}${c.value !== null && c.value !== undefined ? ' · value ' + c.value : ''}</div>
+    ${c.added.slice(0, 8).map((l) => `<div class="add">+ ${esc(l.slice(0, 200))}</div>`).join('')}${c.removed.slice(0, 4).map((l) => `<div class="rem">− ${esc(l.slice(0, 200))}</div>`).join('')}</div>`).join('')
+    : '<div class="chg mute">No changes yet. The first check is the baseline.</div>';
+}
+async function act(a, id, b) {
+  try {
+    if (a === 'check') { b.textContent = 'Checking…'; await api(`/monitors/${id}/check`, 'POST'); toast('Checked'); }
+    if (a === 'pause' || a === 'resume') await api('/monitors/' + id, 'PATCH', { paused: a === 'pause' });
+    if (a === 'del') { if (!confirmTap('del' + id, b)) return; await api('/monitors/' + id, 'DELETE'); toast('Deleted'); }
+    if (a === 'open') { open = open === id ? null : id; }
+  } catch (e) { toast(e.message); }
+  load();
+}
+$('#addForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const body = { name: $('#fName').value.trim() || undefined, url: $('#fUrl').value.trim(), intervalMin: +$('#fEvery').value || 60, agent: 'rakesh',
+    keywords: $('#fKw').value.split(',').map((x) => x.trim()).filter(Boolean), query: $('#fQuery').value.trim() || undefined };
+  if ($('#fLabel').value.trim() || $('#fBelow').value) body.number = { label: $('#fLabel').value.trim() || null, below: $('#fBelow').value || null };
+  try { await api('/monitors', 'POST', body); toast('Watching. First check is the baseline.'); $('#addForm').reset(); $('#addBox').open = false; load(); } catch (err) { toast(err.message); }
+};
+load(); setInterval(load, 60000);
+</script>
+</body>
+</html>

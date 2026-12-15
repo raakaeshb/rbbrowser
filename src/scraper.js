@@ -91,7 +91,12 @@ async function fetchScrape(url, opts, formats) {
     d.metadata.statusCode = r.status; d.metadata.engine = 'fetch+docling';
     return { ok: true, data: d };
   }
-  const html = await r.text();
+  // Decode with the page's declared charset (header or <meta>), UTF-8 if none
+  const buf = Buffer.from(await r.arrayBuffer());
+  const head = buf.subarray(0, 4096).toString('latin1');
+  let charset = ((r.headers.get('content-type') || '').match(/charset=([\w-]+)/i) || head.match(/<meta[^>]+charset=["']?([\w-]+)/i) || [])[1] || 'utf-8';
+  let html;
+  try { html = new TextDecoder(charset.toLowerCase()).decode(buf); } catch (_) { html = buf.toString('utf8'); }
   const finalUrl = r.url || url;
   const blocked = CHALLENGE_HTML.test(html.slice(0, 200000)) || [401, 403, 429, 503].includes(r.status);
   const title = decodeEnt((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1]);
@@ -797,6 +802,7 @@ async function search(opts) {
 async function shutdown() { try { if (browserP) await (await browserP).close(); } catch (_) {} }
 
 module.exports = {
+  getBrowser,
   scrape: async (o) => ({ success: true, data: applyFocus(publicDoc(await scrape(o)), o) }),
   parse: async (o) => ({ success: true, data: applyFocus(await parseDoc(o), o) }),
   focusText,
