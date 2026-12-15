@@ -29,7 +29,8 @@ SDKs work by pointing `api_url` at this server (auth: `Authorization: Bearer API
 | `POST /v2/map` | List a site's URLs (sitemap + homepage links), optional `search` ranking, `limit` |
 | `POST /v2/crawl` → `GET /v2/crawl/:id` | Async crawl with `limit`, `maxDiscoveryDepth`, `includePaths`/`excludePaths` (regex), `crawlEntireDomain`, `allowSubdomains`, `sitemap`, `delay`, `scrapeOptions`; obeys robots.txt; `GET /v2/crawl/:id/errors`, `DELETE` to cancel |
 | `POST /v2/extract` → `GET /v2/extract/:id` | LLM extraction across URLs (`prompt`, `schema`; `https://site/*` maps up to 10 pages)* |
-| `POST /v2/search` | Web search via your own SearXNG (`SEARXNG_URL`) |
+| `POST /v2/search` | Web search via the bundled private SearXNG: `query`, `limit`, `sources` (`web`/`news`/`images`), `tbs` (`qdr:d/w/m/y`), `lang`, `scrapeOptions` |
+| `POST /v2/parse` | Documents → markdown via the bundled Docling (PDF, DOCX, XLSX, PPTX, images; OCR, tables): `url` or base64 `file` + `filename`; `formats` markdown/html/text/json. `/v2/scrape` on document URLs uses it automatically |
 | `GET /v2/status` | Which optional features are on |
 
 \* needs `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` (any OpenAI-compatible API, e.g. Moonshot/Kimi `https://api.moonshot.ai/v1`).

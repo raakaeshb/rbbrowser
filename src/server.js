@@ -39,7 +39,7 @@ function wsBase(req) {
 }
 
 const app = express();
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '60mb' })); // documents can be sent as base64
 app.use('/', express.static(path.join(__dirname, '..', 'public'), {
   setHeaders: (res, f) => { if (f.endsWith('.html')) res.setHeader('Cache-Control', 'no-store'); },
 }));
@@ -158,6 +158,7 @@ const fcWrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => 
 });
 const httpBase = (req) => wsBase(req).replace(/^ws/, 'http');
 fc.post('/scrape', fcWrap(async (req, res) => res.json(await scraper.scrape(req.body || {}))));
+fc.post('/parse', fcWrap(async (req, res) => { req.setTimeout(20 * 60 * 1000); res.json(await scraper.parse(req.body || {})); }));
 fc.post('/map', fcWrap(async (req, res) => res.json(await scraper.map(req.body || {}))));
 fc.post('/crawl', fcWrap(async (req, res) => {
   const r = scraper.startCrawl(req.body || {});

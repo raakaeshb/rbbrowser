@@ -23,6 +23,8 @@ services:
       HUMAN_WAIT_SEC: "900"
       # Optional /v2/search: URL of a SearXNG instance
       SEARXNG_URL: http://127.0.0.1:8080   # the searxng service below shares rbbrowser's network
+      DOCLING_URL: http://127.0.0.1:5001   # the docling service below (PDF/Word/Excel/PowerPoint reader)
+      PARSE_TIMEOUT_SEC: "900"
       REPO_TARBALL: https://codeload.github.com/raakaeshb/rbbrowser/tar.gz/refs/heads/main
     volumes:
       - data:/data
@@ -71,6 +73,23 @@ services:
       - searxng_config:/etc/searxng
       - searxng_cache:/var/cache/searxng
     mem_limit: "768m"
+
+  # Document reader: PDF, Word, Excel, PowerPoint, images -> markdown (CPU only, first start downloads a large image)
+  docling:
+    image: quay.io/docling-project/docling-serve-cpu:latest
+    container_name: rbbrowser-docling
+    restart: unless-stopped
+    network_mode: "service:rbbrowser"
+    depends_on:
+      rbbrowser:
+        condition: service_started
+    environment:
+      DOCLING_SERVE_ENABLE_UI: "false"
+      UVICORN_PORT: "5001"
+      UVICORN_WORKERS: "1"
+      DOCLING_SERVE_ENG_LOC_NUM_WORKERS: "1"
+      OMP_NUM_THREADS: "2"
+    mem_limit: "4g"
 
 volumes:
   searxng_config:

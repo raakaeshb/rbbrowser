@@ -1,6 +1,6 @@
 ---
 name: rbcrawl
-description: Turn web pages into clean markdown, list a site's pages, crawl a whole site, or pull structured data from pages, using our self-hosted Firecrawl-compatible service (rbbrowser). Use whenever you need the content of a web page or website.
+description: Search the web, read documents (PDF, Word, Excel, PowerPoint, scans), turn web pages into clean markdown, list a site's pages, crawl a whole site, or pull structured data from pages, using our self-hosted Firecrawl-compatible service (rbbrowser). Use whenever you need the content of a web page or website.
 ---
 
 # rbcrawl: web pages → clean data
@@ -16,6 +16,9 @@ strips menus/ads/footers, and returns clean markdown.
 
 | Need | Call |
 |---|---|
+| Search the web | `POST /v2/search` `{"query": "...", "limit": 5}`; news: `"sources": ["news"]`; recent only: `"tbs": "qdr:w"` (d/w/m/y); add `"scrapeOptions": {"formats": ["markdown"]}` to also read each result |
+| Read a PDF/Word/Excel/PowerPoint/scan by URL | `POST /v2/parse` `{"url": "https://.../report.pdf"}` → `data.markdown` (tables kept). `/v2/scrape` on a `.pdf` URL does the same |
+| Read a local file | `POST /v2/parse` `{"file": "<base64>", "filename": "statement.pdf"}` (max ~40 MB) |
 | Content of one page | `POST /v2/scrape` `{"url": "...", "formats": ["markdown"]}` |
 | Page + its links / a screenshot | `"formats": ["markdown", "links", {"type": "screenshot", "fullPage": true}]` |
 | Whole page incl. menus | add `"onlyMainContent": false` |
@@ -33,6 +36,7 @@ import os
 from firecrawl import Firecrawl
 fc = Firecrawl(api_key=os.environ["RBB_API_KEY"], api_url=os.environ.get("RBB_URL", "http://172.16.0.4:3900"))
 
+results = fc.search("T+1 settlement India", limit=5).web       # [{url, title, description}]
 page = fc.scrape("https://example.com/article", formats=["markdown"])
 print(page.metadata.title, page.markdown[:500])
 
@@ -41,6 +45,21 @@ job = fc.crawl("https://example.com/docs", limit=30, poll_interval=2)  # waits u
 for d in job.data: print(d.metadata.url, len(d.markdown))
 ```
 
+## Python for documents
+
+```python
+import base64, requests, os
+H = {"Authorization": "Bearer " + os.environ["RBB_API_KEY"]}
+URL = os.environ.get("RBB_URL", "http://172.16.0.4:3900")
+doc = requests.post(f"{URL}/v2/parse", headers=H, json={"url": "https://example.com/annual-report.pdf"}, timeout=1000).json()
+with open("statement.pdf", "rb") as f:
+    doc = requests.post(f"{URL}/v2/parse", headers=H, timeout=1000,
+                        json={"file": base64.b64encode(f.read()).decode(), "filename": "statement.pdf"}).json()
+print(doc["data"]["markdown"][:1000])
+```
+
+Big PDFs take time (roughly 1–3 s per page on our CPU). Parse one document at a time.
+
 ## Rules
 
 - Start with `map` + a few `scrape`s; only `crawl` when you really need many pages. Keep `limit` low (≤ 50) unless told otherwise.
@@ -48,6 +67,7 @@ for d in job.data: print(d.metadata.url, len(d.markdown))
 - If a page is blocked by a CAPTCHA/bot check, follow the section below. Never try to bypass it.
 - Prefer official APIs/MCP servers when a service has one (e.g. Swiggy, Gmail).
 - Never send the API key anywhere except this service. Never put it in shared notes or Drive.
+- Search results are only leads: open the pages (scrape) before relying on facts. If `warning` lists engines that didn't answer, results may be thinner; try other wording rather than hammering.
 - `json`/`summary`/`extract` return HTTP 501 until an LLM is configured on the server. Then just use plain `markdown` and read it yourself.
 - For clicking, logging in or step-by-step browsing, use the rbbrowser sessions API (`/v1/sessions`) instead. See AGENT_TOOL.md.
 

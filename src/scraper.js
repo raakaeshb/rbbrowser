@@ -19,6 +19,8 @@ const S = {
   llmKey: process.env.LLM_API_KEY || '',
   llmModel: process.env.LLM_MODEL || '',
   searxng: (process.env.SEARXNG_URL || '').replace(/\/$/, ''),
+  docling: (process.env.DOCLING_URL || '').replace(/\/$/, ''),
+  parseTimeoutSec: parseInt(process.env.PARSE_TIMEOUT_SEC || '900', 10),
   userAgentNote: 'rbbrowser',
 };
 
@@ -74,6 +76,11 @@ async function scrape(opts) {
   const timeout = Math.min(Math.max(parseInt(opts.timeout || 60000, 10), 1000), 300000);
   const waitFor = Math.min(Math.max(parseInt(opts.waitFor || 0, 10), 0), 60000);
 
+  if (S.docling && (DOC_EXT.test(new URL(url).pathname) || opts.parsePDF === 'force')) {
+    const d = await parseDoc({ url, formats: Object.keys(formats).filter((f) => TO_FORMAT[f]) });
+    d.metadata.statusCode = 200;
+    return d;
+  }
   return withSlot(async () => {
     const browser = await getBrowser();
     const ctx = await browser.newContext({
@@ -90,6 +97,12 @@ async function scrape(opts) {
         res = await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
         await page.waitForLoadState('networkidle', { timeout: Math.min(8000, timeout) }).catch(() => {});
       } catch (e) {
+        if (/Download is starting/i.test(e.message) && S.docling) {
+          await ctx.close().catch(() => {});
+          const d = await parseDoc({ url, formats: Object.keys(formats).filter((f) => TO_FORMAT[f]) });
+          d.metadata.statusCode = 200;
+          return d;
+        }
         throw httpErr(408, 'page load failed: ' + e.message.split('\n')[0]);
       }
       if (waitFor) await page.waitForTimeout(waitFor);
@@ -494,6 +507,72 @@ function getExtract(id) {
   return j ? { success: j.status !== 'failed', status: j.status, data: j.data, expiresAt: j.expiresAt, ...(j.error ? { error: j.error } : {}) } : null;
 }
 
+// ---------- documents (self-hosted Docling: PDF, Word, Excel, PowerPoint, images, HTML) ----------
+const DOC_EXT = /\.(pdf|docx|pptx|xlsx|png|jpe?g|tiff?|bmp)(\?|#|$)/i;
+const TO_FORMAT = { markdown: 'md', html: 'html', text: 'text', json: 'json' };
+async function doclingFetch(pathname, init = {}) {
+  const r = await fetch(S.docling + pathname, { ...init, signal: AbortSignal.timeout(60000) });
+  const body = await r.json().catch(() => ({}));
+  return { r, body };
+}
+async function parseDoc(opts) {
+  if (!S.docling) throw httpErr(501, 'document parsing not configured: set DOCLING_URL');
+  const formats = (Array.isArray(opts.formats) && opts.formats.length ? opts.formats : ['markdown']).map((f) => (typeof f === 'string' ? f : f.type)).filter((f) => TO_FORMAT[f]);
+  if (!formats.length) formats.push('markdown');
+  const options = {
+    to_formats: formats.map((f) => TO_FORMAT[f]),
+    do_ocr: opts.ocr !== false,
+    force_ocr: !!opts.forceOcr,
+    table_mode: opts.tableMode === 'fast' ? 'fast' : 'accurate',
+    image_export_mode: 'placeholder',
+    abort_on_error: false,
+    ...(Array.isArray(opts.ocrLang) ? { ocr_lang: opts.ocrLang } : {}),
+  };
+  let label;
+  let sourceA; let sourceB;
+  if (opts.url) {
+    label = checkUrl(opts.url);
+    sourceA = { http_sources: [{ url: label }] };
+    sourceB = { sources: [{ kind: 'http', url: label }] };
+  } else if (opts.file) {
+    const filename = String(opts.filename || 'document.pdf').replace(/[^\w.\- ]/g, '_');
+    label = filename;
+    const b64 = String(opts.file).replace(/^data:[^,]*,/, '');
+    sourceA = { file_sources: [{ base64_string: b64, filename }] };
+    sourceB = { sources: [{ kind: 'file', base64_string: b64, filename }] };
+  } else throw httpErr(400, 'send "url" or "file" (base64) with "filename"');
+
+  const post = (src) => doclingFetch('/v1/convert/source/async', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ options, ...src }) });
+  let { r, body } = await post(sourceA).catch((e) => { throw httpErr(503, 'document reader not reachable (it may still be starting): ' + e.message); });
+  if (r.status === 422) ({ r, body } = await post(sourceB));
+  if (!r.ok || !body.task_id) throw httpErr(502, 'document reader error: ' + (body.detail ? JSON.stringify(body.detail).slice(0, 300) : r.status));
+  const id = body.task_id;
+  const deadline = Date.now() + S.parseTimeoutSec * 1000;
+  let status = body.task_status;
+  while (!['success', 'failure'].includes(status)) {
+    if (Date.now() > deadline) throw httpErr(504, 'document took too long to process');
+    await new Promise((res) => setTimeout(res, 2000));
+    const p = await doclingFetch(`/v1/status/poll/${id}`);
+    status = p.body.task_status;
+  }
+  const res = await doclingFetch(`/v1/result/${id}`);
+  const doc = res.body.document || {};
+  if (status === 'failure' || res.body.status === 'failure') throw httpErr(422, 'could not read document: ' + JSON.stringify(res.body.errors || []).slice(0, 300));
+  const data = {};
+  if (formats.includes('markdown')) data.markdown = doc.md_content || '';
+  if (formats.includes('html')) data.html = doc.html_content || '';
+  if (formats.includes('text')) data.text = doc.text_content || '';
+  if (formats.includes('json')) data.document = doc.json_content || null;
+  data.metadata = {
+    ...(opts.url ? { sourceURL: opts.url, url: opts.url } : { filename: label }),
+    title: doc.filename || label,
+    status: res.body.status,
+    processingTime: res.body.processing_time,
+    ...(res.body.errors && res.body.errors.length ? { errors: res.body.errors } : {}),
+  };
+  return data;
+}
+
 // ---------- search (self-hosted SearXNG) ----------
 const TBS = { 'qdr:h': 'day', 'qdr:d': 'day', 'qdr:w': 'week', 'qdr:m': 'month', 'qdr:y': 'year' };
 async function searx(q, { category, timeRange, lang, pageno }) {
@@ -550,6 +629,7 @@ async function shutdown() { try { if (browserP) await (await browserP).close(); 
 
 module.exports = {
   scrape: async (o) => ({ success: true, data: publicDoc(await scrape(o)) }),
+  parse: async (o) => ({ success: true, data: await parseDoc(o) }),
   map, startCrawl, getCrawl, crawlErrors, cancelCrawl, listCrawls, startExtract, getExtract, search, shutdown,
-  status: () => ({ llm: !!llmReady(), search: !!S.searxng, concurrency: S.concurrency, crawlMaxPages: S.crawlMaxPages }),
+  status: () => ({ llm: !!llmReady(), search: !!S.searxng, documents: !!S.docling, concurrency: S.concurrency, crawlMaxPages: S.crawlMaxPages }),
 };
