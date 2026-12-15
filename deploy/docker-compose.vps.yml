@@ -15,6 +15,7 @@ services:
     volumes:
       - data:/data
       - npmcache:/root/.npm
+    network_mode: bridge          # same network as the OpenClaw sandbox containers
     shm_size: "1gb"
     mem_limit: "4g"
     ports:
