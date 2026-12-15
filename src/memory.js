@@ -5,13 +5,17 @@ const crypto = require('crypto');
 const M = {
   qdrant: (process.env.QDRANT_URL || '').replace(/\/$/, ''),
   tei: (process.env.EMBED_URL || '').replace(/\/$/, ''),
-  collection: process.env.MEMORY_COLLECTION || 'rb_memory',
-  dims: parseInt(process.env.EMBED_DIMS || '384', 10),
-  queryPrefix: process.env.EMBED_QUERY_PREFIX ?? 'Represent this sentence for searching relevant passages: ',
+  // "ollama" (default, e.g. nomic-embed-text) or "tei" (Hugging Face Text Embeddings Inference)
+  kind: process.env.EMBED_KIND || 'ollama',
+  model: process.env.EMBED_MODEL || 'nomic-embed-text',
+  dims: parseInt(process.env.EMBED_DIMS || '768', 10),
+  docPrefix: process.env.EMBED_DOC_PREFIX ?? 'search_document: ',
+  queryPrefix: process.env.EMBED_QUERY_PREFIX ?? 'search_query: ',
   chunkChars: parseInt(process.env.MEMORY_CHUNK_CHARS || '1000', 10),
   maxChars: parseInt(process.env.MEMORY_MAX_CHARS || '400000', 10),
 };
 const httpErr = (status, msg) => Object.assign(new Error(msg), { status });
+M.collection = process.env.MEMORY_COLLECTION || `rb_memory_${M.dims}`;
 const ready = () => !!(M.qdrant && M.tei);
 
 async function q(method, p, body) {
@@ -23,16 +27,18 @@ async function q(method, p, body) {
 }
 
 async function embed(texts, isQuery = false) {
-  const inputs = texts.map((t) => (isQuery ? M.queryPrefix : '') + String(t).slice(0, 2000));
+  const inputs = texts.map((t) => (isQuery ? M.queryPrefix : M.docPrefix) + String(t).slice(0, 2000));
   const out = [];
   for (let i = 0; i < inputs.length; i += 16) {
-    const r = await fetch(M.tei + '/embed', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ inputs: inputs.slice(i, i + 16), normalize: true, truncate: true }),
-      signal: AbortSignal.timeout(120000),
-    }).catch((e) => { throw httpErr(503, 'embedding model not reachable (it may still be loading): ' + e.message); });
-    if (!r.ok) throw httpErr(502, 'embedding error: ' + (await r.text()).slice(0, 200));
-    out.push(...(await r.json()));
+    const batch = inputs.slice(i, i + 16);
+    const [url, body] = M.kind === 'tei'
+      ? [M.tei + '/embed', { inputs: batch, normalize: true, truncate: true }]
+      : [M.tei + '/api/embed', { model: M.model, input: batch, truncate: true, keep_alive: '30m' }];
+    const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(180000) })
+      .catch((e) => { throw httpErr(503, 'embedding model not reachable (it may still be loading): ' + e.message); });
+    if (!r.ok) throw httpErr(r.status === 404 ? 503 : 502, 'embedding error: ' + (await r.text()).slice(0, 200));
+    const j = await r.json();
+    out.push(...(M.kind === 'tei' ? j : j.embeddings));
   }
   return out;
 }
@@ -164,8 +170,10 @@ async function status() {
   try {
     await ensure();
     const c = await q('POST', `/collections/${M.collection}/points/count`, { exact: true });
-    const r = await fetch(M.tei + '/health', { signal: AbortSignal.timeout(5000) }).catch(() => null);
-    return { enabled: true, chunks: c.count, embeddings: r && r.ok ? 'ready' : 'loading' };
+    let emb = 'loading';
+    if (M.kind === 'tei') { const r = await fetch(M.tei + '/health', { signal: AbortSignal.timeout(5000) }).catch(() => null); emb = r && r.ok ? 'ready' : 'loading'; }
+    else { const r = await fetch(M.tei + '/api/tags', { signal: AbortSignal.timeout(5000) }).then((x) => x.json()).catch(() => null); emb = r?.models?.some((m) => m.name.startsWith(M.model)) ? 'ready' : 'downloading model'; }
+    return { enabled: true, model: M.model, chunks: c.count, embeddings: emb };
   } catch (e) { return { enabled: true, error: e.message }; }
 }
 

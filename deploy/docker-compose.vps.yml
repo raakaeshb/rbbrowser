@@ -38,7 +38,10 @@ services:
       REPORT_BRAND: rbclaw
       # Long-term memory (services below share rbbrowser's network)
       QDRANT_URL: http://127.0.0.1:6333
-      EMBED_URL: http://127.0.0.1:8081
+      EMBED_URL: http://127.0.0.1:11434
+      EMBED_KIND: ollama
+      EMBED_MODEL: nomic-embed-text
+      EMBED_DIMS: "768"
       REPO_TARBALL: https://codeload.github.com/raakaeshb/rbbrowser/tar.gz/refs/heads/main
     volumes:
       - data:/data
@@ -123,19 +126,23 @@ services:
       - qdrant_data:/qdrant/storage
     mem_limit: "1g"
 
-  # Embedding model for memory search (BAAI/bge-small-en-v1.5 on CPU)
+  # Embedding model for memory search (nomic-embed-text on CPU, via Ollama; pulled once into a volume)
   embeddings:
-    image: ghcr.io/huggingface/text-embeddings-inference:cpu-latest
+    image: ollama/ollama:latest
     container_name: rbbrowser-embeddings
     restart: unless-stopped
     network_mode: "service:rbbrowser"
     depends_on:
       rbbrowser:
         condition: service_started
-    command: ["--model-id", "BAAI/bge-small-en-v1.5", "--port", "8081", "--max-client-batch-size", "64"]
+    environment:
+      OLLAMA_HOST: 127.0.0.1:11434
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+    entrypoint: ["/bin/sh", "-c", "ollama serve & for i in $$(seq 1 30); do ollama list >/dev/null 2>&1 && break; sleep 1; done; ollama pull nomic-embed-text && echo embed-model-ready; wait"]
     volumes:
-      - embed_cache:/data
-    mem_limit: "1g"
+      - embed_cache:/root/.ollama
+    mem_limit: "1500m"
 
 volumes:
   qdrant_data:
