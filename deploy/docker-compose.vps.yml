@@ -13,6 +13,12 @@ services:
       RETENTION_DAYS: "7"
       SCRAPE_CONCURRENCY: "3"
       CRAWL_MAX_PAGES: "500"
+      # Token gateway: agents use http://<rbbrowser>:3900/llm/<agent>/v1 as their OpenRouter base URL
+      LLM_UPSTREAM: https://openrouter.ai/api/v1
+      LLM_BUDGETS: ${LLM_BUDGETS:-}            # e.g. "meera:1.5,chanakya:1,*:0.5" (USD per agent per day)
+      LLM_DAILY_BUDGET: ${LLM_DAILY_BUDGET:-0} # USD across all agents per day, 0 = no cap
+      LLM_DEDUPE_TTL_SEC: "120"
+      LLM_TZ_OFFSET_MIN: "330"                 # budgets reset at midnight India time
       # Optional AI features (json/summary formats, /v2/extract): any OpenAI-compatible API, e.g. Moonshot/Kimi
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}

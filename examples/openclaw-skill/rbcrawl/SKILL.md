@@ -12,6 +12,16 @@ strips menus/ads/footers, and returns clean markdown.
 - Auth header: `Authorization: Bearer $RBB_API_KEY`
 - Python: `pip install firecrawl-py`, then `Firecrawl(api_key=KEY, api_url=RBB_URL)`. The official SDK works unchanged.
 
+## Save tokens: always ask for less
+
+Every character you fetch goes into your context and costs tokens on every later turn.
+- Add `"maxChars": 8000` (or less) to scrape/parse/crawl `scrapeOptions` unless you truly need everything.
+- Add `"query": "what you are looking for"` and you get back only the matching sections (tables kept), e.g.
+  `{"url": "...annual-report.pdf", "query": "settlement fails reconciliation breaks", "maxChars": 4000}`.
+  `metadata.totalChars` / `returnedChars` tell you how much was left out; ask again without `query` only if needed.
+- Search with `scrapeOptions` automatically focuses each page on your search words (4,000 characters each).
+- Save long results to a file in your workspace and keep only a short summary in the conversation.
+
 ## Pick the right tool
 
 | Need | Call |

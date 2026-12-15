@@ -45,6 +45,10 @@ app.use('/', express.static(path.join(__dirname, '..', 'public'), {
 }));
 app.get('/health', (_req, res) => res.json({ ok: true, running: mgr.runningCount(), max: config.maxSessions }));
 
+// ---------- token gateway (OpenRouter proxy) ----------
+const gateway = require('./gateway');
+app.use('/llm', gateway.router);
+
 const api = express.Router();
 api.use((req, res, next) => (validKey(keyFrom(req)) ? next() : res.status(401).json({ error: 'invalid API key' })));
 
@@ -147,6 +151,8 @@ api.delete('/contexts/:id', wrap(async (req, res) => {
   mgr.deleteContext(req.params.id) ? res.json({ deleted: true }) : res.status(404).json({ error: 'not found' });
 }));
 
+api.get('/llm/usage', (req, res) => res.json(gateway.report(parseInt(req.query.days || '7', 10))));
+api.get('/llm/settings', (_req, res) => res.json(gateway.settings()));
 app.use('/v1', api);
 
 // ---------- Firecrawl-compatible API (v2) ----------

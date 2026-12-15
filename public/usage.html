@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rbbrowser · tokens</title>
+<style>
+  :root { --bg:#0f1115; --panel:#171a21; --line:#262a33; --text:#e6e8ec; --mute:#8b93a1; --acc:#5b9cff; --ok:#3fb950; --warn:#d29922; --err:#f85149; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--panel); position:sticky; top:0; }
+  header h1 { font-size:16px; margin:0; } header a { color:var(--acc); text-decoration:none; }
+  select, button { font:inherit; color:var(--text); background:#1f2430; border:1px solid var(--line); border-radius:6px; padding:6px 10px; }
+  main { padding:16px; max-width:1100px; margin:0 auto; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; margin-bottom:18px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px; }
+  .card .k { color:var(--mute); font-size:12px; } .card .v { font-size:22px; font-weight:600; margin-top:2px; }
+  .card .s { color:var(--mute); font-size:12px; }
+  h2 { font-size:12px; text-transform:uppercase; color:var(--mute); letter-spacing:.8px; margin:20px 0 8px; }
+  .tbl { overflow-x:auto; background:var(--panel); border:1px solid var(--line); border-radius:10px; }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  th, td { padding:7px 10px; border-bottom:1px solid #1d2028; text-align:right; white-space:nowrap; }
+  th:first-child, td:first-child { text-align:left; } th { color:var(--mute); font-weight:500; }
+  .bar { height:6px; background:var(--acc); border-radius:3px; min-width:2px; }
+  .warn { color:var(--warn); } .bad { color:var(--err); } .good { color:var(--ok); }
+  .hint { color:var(--mute); font-size:12px; margin-top:6px; }
+  .empty { color:var(--mute); padding:30px; text-align:center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Tokens</h1>
+  <select id="days"><option value="1">Today</option><option value="7" selected>7 days</option><option value="30">30 days</option></select>
+  <button id="reload">↻</button>
+  <span style="flex:1"></span><a href="/">← Browser</a>
+</header>
+<main id="main"><div class="empty">Loading…</div></main>
+<script>
+let KEY = '';
+try { KEY = localStorage.getItem('rbb_key') || ''; } catch (_) {}
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
+const usd = (n) => '$' + (n || 0).toFixed(n >= 10 ? 2 : 3);
+const tok = (n) => n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n || 0);
+const pct = (x) => Math.round((x || 0) * 100) + '%';
+
+function table(title, obj, hint) {
+  const rows = Object.entries(obj).sort((a, b) => b[1].cost - a[1].cost || b[1].prompt - a[1].prompt);
+  if (!rows.length) return '';
+  const max = Math.max(...rows.map(([, a]) => a.cost), 1e-9);
+  return `<h2>${title}</h2><div class="tbl"><table>
+    <tr><th>Name</th><th>Cost</th><th></th><th>Calls</th><th>Input</th><th>Output</th><th>Avg input/call</th><th>Biggest input</th><th>Cached</th><th>Repeats saved</th></tr>
+    ${rows.map(([k, a]) => `<tr><td>${esc(k)}</td><td>${usd(a.cost)}</td><td style="width:90px"><div class="bar" style="width:${Math.round(a.cost / max * 100)}%"></div></td>
+      <td>${a.calls}${a.blocked ? ` <span class="bad">(${a.blocked} blocked)</span>` : ''}${a.errors ? ` <span class="warn">(${a.errors} err)</span>` : ''}</td>
+      <td>${tok(a.prompt)}</td><td>${tok(a.completion)}</td>
+      <td class="${a.avgPrompt > 60000 ? 'bad' : a.avgPrompt > 25000 ? 'warn' : ''}">${tok(a.avgPrompt)}</td><td>${tok(a.maxPrompt)}</td>
+      <td class="${a.cacheRate > 0.5 ? 'good' : ''}">${pct(a.cacheRate)}</td><td>${a.localHits ? a.localHits + ' · ' + usd(a.savedCost) : '–'}</td></tr>`).join('')}
+  </table></div>${hint ? `<div class="hint">${hint}</div>` : ''}`;
+}
+
+async function load() {
+  if (!KEY) { $('#main').innerHTML = '<div class="empty">Log in on the <a href="/">browser dashboard</a> first.</div>'; return; }
+  const r = await fetch('/v1/llm/usage?days=' + $('#days').value, { headers: { 'x-api-key': KEY } });
+  if (!r.ok) { $('#main').innerHTML = '<div class="empty">Could not load usage (' + r.status + ').</div>'; return; }
+  const d = await r.json();
+  const all = Object.values(d.byAgent).reduce((s, a) => ({ cost: s.cost + a.cost, calls: s.calls + a.calls, prompt: s.prompt + a.prompt, cached: s.cached + a.cached, completion: s.completion + a.completion, saved: s.saved + a.savedCost }), { cost: 0, calls: 0, prompt: 0, cached: 0, completion: 0, saved: 0 });
+  const budgets = Object.entries(d.budgets.perAgent).map(([a, b]) => `${a}: ${usd(d.today.byAgent[a] || 0)} / ${usd(b)}`).join(' · ');
+  if (!all.calls) {
+    $('#main').innerHTML = '<div class="empty">No model calls through the gateway yet. Point your agents at <code>/llm/&lt;agent&gt;/v1</code>.</div>';
+    return;
+  }
+  $('#main').innerHTML = `
+    <div class="cards">
+      <div class="card"><div class="k">Spent today</div><div class="v">${usd(d.today.total)}</div><div class="s">${d.budgets.total ? 'cap ' + usd(d.budgets.total) : 'no total cap'}</div></div>
+      <div class="card"><div class="k">Spent (${d.days} d)</div><div class="v">${usd(all.cost)}</div><div class="s">${all.calls} calls</div></div>
+      <div class="card"><div class="k">Input tokens</div><div class="v">${tok(all.prompt)}</div><div class="s">avg ${tok(Math.round(all.prompt / all.calls))} per call</div></div>
+      <div class="card"><div class="k">Served from cache</div><div class="v">${pct(all.prompt ? all.cached / all.prompt : 0)}</div><div class="s">of input tokens</div></div>
+      <div class="card"><div class="k">Output tokens</div><div class="v">${tok(all.completion)}</div><div class="s">${all.saved ? usd(all.saved) + ' saved by repeats' : ''}</div></div>
+    </div>
+    ${budgets ? `<div class="hint">Today vs daily limits: ${esc(budgets)}</div>` : ''}
+    ${table('By agent', d.byAgent, 'High "avg input per call" means the agent re-sends a big history each time: turn on pruning/compaction or start fresh sessions.')}
+    ${table('By model', d.byModel)}
+    ${table('Agent × model', d.byAgentModel)}
+    ${table('By day', d.byDay)}
+    <h2>Recent calls</h2><div class="tbl"><table><tr><th>Time</th><th>Agent</th><th>Model</th><th>Input</th><th>Cached</th><th>Output</th><th>Cost</th><th>Status</th></tr>
+    ${d.recent.map((x) => `<tr><td>${new Date(x.t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</td><td>${esc(x.agent)}</td><td>${esc(x.model || '')}</td>
+      <td>${tok(x.prompt || 0)}</td><td>${tok(x.cached || 0)}</td><td>${tok(x.completion || 0)}</td><td>${x.localCacheHit ? '<span class="good">repeat</span>' : usd(x.cost || 0)}</td>
+      <td class="${x.status >= 400 ? 'bad' : ''}">${x.blocked ? 'budget' : x.status}</td></tr>`).join('')}</table></div>`;
+}
+$('#days').onchange = load; $('#reload').onclick = load;
+load();
+</script>
+</body>
+</html>

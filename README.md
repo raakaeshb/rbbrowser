@@ -69,6 +69,19 @@ npx playwright-core install --with-deps chromium   # or set CHROME_PATH to an in
 API_KEY=... node src/server.js
 ```
 
+## Token gateway (OpenRouter proxy)
+
+Point each agent's OpenRouter base URL at `http://<host>:3900/llm/<agent-name>/v1` (or send header `x-rbgate-agent`).
+Agents keep their own OpenRouter key; the gateway forwards it and:
+
+- logs tokens, cached tokens and cost per agent and model → **Tokens** page in the dashboard (`/usage.html`, API `GET /v1/llm/usage?days=7`)
+- enforces daily budgets (`LLM_BUDGETS="meera:1.5,*:0.5"`, `LLM_DAILY_BUDGET`) with an OpenAI-style 429 error, reset at local midnight
+- sets `prompt_cache_key` per agent so OpenRouter keeps it on one provider (warm prompt cache)
+- turns on automatic prompt caching for `anthropic/*` models when the caller didn't set `cache_control`
+- answers exact repeats (same agent, same request within `LLM_DEDUPE_TTL_SEC`, default 120 s) from memory; bypass with header `x-rbgate-no-cache`
+
+Tool output can also be kept small: `maxChars` and `query` on `/v2/scrape`, `/v2/parse`, crawl `scrapeOptions`.
+
 ## Human help (CAPTCHAs, logins)
 
 rbbrowser does not solve or bypass CAPTCHAs. It hands them to you instead:

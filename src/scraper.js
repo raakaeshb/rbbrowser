@@ -202,6 +202,91 @@ async function runAction(page, a) {
   }
 }
 
+// ---------- keep tool output small: maxChars cap + query-focused section picking ----------
+const STOP = new Set('the a an and or of to in on for with by from at is are was were be been this that these those it its as what which who how why when where do does did can could should would will about into than then there their them they you your our we i me my not no yes more most less over under per vs'.split(' '));
+const terms = (t) => String(t || '').toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}+.%-]*/gu)?.filter((w) => w.length > 1 && !STOP.has(w)) || [];
+function focusText(md, { maxChars, query } = {}) {
+  md = String(md || '');
+  const total = md.length;
+  let limit = parseInt(maxChars || 0, 10) || 0;
+  if (query && !limit) limit = 6000;
+  if (!limit || total <= limit && !query) return { text: md, meta: null };
+  // split into blocks, remembering the heading each block sits under
+  const blocks = [];
+  let heading = '';
+  for (const raw of md.split(/\n{2,}/)) {
+    const b = raw.trim();
+    if (!b) continue;
+    if (/^#{1,6}\s/.test(b)) heading = b.split('\n')[0];
+    blocks.push({ i: blocks.length, text: b, heading });
+  }
+  let picked;
+  if (query) {
+    const q = [...new Set(terms(query))];
+    const df = {};
+    for (const b of blocks) for (const t of new Set(terms(b.text + ' ' + b.heading))) df[t] = (df[t] || 0) + 1;
+    for (const b of blocks) {
+      const words = terms(b.text + ' ' + b.heading);
+      const tf = {};
+      for (const w of words) tf[w] = (tf[w] || 0) + 1;
+      b.score = q.reduce((sc, t) => sc + (tf[t] ? (1 + Math.log(tf[t])) * Math.log(1 + blocks.length / (df[t] || 1)) : 0), 0) / Math.sqrt(10 + words.length);
+      if (/^\|/.test(b.text) && b.score > 0) b.score *= 1.3; // tables usually hold the numbers
+    }
+    const ranked = blocks.filter((b) => b.score > 0).sort((a, b) => b.score - a.score);
+    picked = [];
+    let used = 0;
+    for (const b of ranked) {
+      const cost = b.text.length + 2 + (b.heading && !picked.some((p) => p.heading === b.heading) ? b.heading.length + 2 : 0);
+      if (used + cost > limit) { if (used > limit * 0.6) break; else continue; }
+      picked.push(b);
+      used += cost;
+    }
+    if (!picked.length) picked = blocks.slice(0, 0);
+    picked.sort((a, b) => a.i - b.i);
+  } else {
+    picked = [];
+    let used = 0;
+    for (const b of blocks) {
+      if (used + b.text.length + 2 > limit) {
+        const room = limit - used - 2;
+        if (room > 200) picked.push({ ...b, text: b.text.slice(0, room).replace(/\s+\S*$/, '') + ' …' });
+        break;
+      }
+      picked.push(b);
+      used += b.text.length + 2;
+    }
+  }
+  const out = [];
+  let lastI = -1;
+  let lastHeading = null;
+  for (const b of picked) {
+    if (lastI >= 0 && b.i !== lastI + 1) out.push('…');
+    if (query && b.heading && b.heading !== lastHeading && b.text !== b.heading) out.push(b.heading);
+    out.push(b.text);
+    lastI = b.i;
+    lastHeading = b.heading;
+  }
+  let text = out.join('\n\n');
+  if (!picked.length) text = query ? `(nothing on this page matched "${query}")` : md.slice(0, limit);
+  if (!query && picked.length < blocks.length) text += '\n\n…';
+  return { text, meta: { totalChars: total, returnedChars: text.length, truncated: text.length < total, ...(query ? { focusQuery: query, sectionsKept: picked.length, sectionsTotal: blocks.length } : {}) } };
+}
+function applyFocus(d, opts) {
+  if (!opts || (!opts.maxChars && !opts.query && !opts.focus)) return d;
+  const query = opts.query || opts.focus;
+  for (const f of ['markdown', 'text']) {
+    if (typeof d[f] === 'string') {
+      const r = focusText(d[f], { maxChars: opts.maxChars, query });
+      d[f] = r.text;
+      if (r.meta) d.metadata = { ...(d.metadata || {}), ...r.meta };
+    }
+  }
+  const cap = parseInt(opts.maxChars || 0, 10);
+  if (cap) for (const f of ['html', 'rawHtml']) if (typeof d[f] === 'string' && d[f].length > cap) d[f] = d[f].slice(0, cap);
+  if (cap && Array.isArray(d.links) && d.links.length > 200) d.links = d.links.slice(0, 200);
+  return d;
+}
+
 const publicDoc = (d) => { const { _linkTitles, ...rest } = d; return rest; };
 
 // ---------- LLM (any OpenAI-compatible endpoint, e.g. Moonshot/Kimi) ----------
@@ -409,7 +494,7 @@ async function runCrawl(job) {
         if (job.completed < o.limit) {
           job.completed++;
           job.creditsUsed++;
-          out.write(JSON.stringify(publicDoc(d)) + '\n');
+          out.write(JSON.stringify(applyFocus(publicDoc(d), so)) + '\n');
         }
       } catch (e) {
         job.errors.push({ url: item.url, error: e.message });
@@ -618,7 +703,7 @@ async function search(opts) {
     data[src] = items;
   }
   if (data.web && opts.scrapeOptions && Object.keys(opts.scrapeOptions).length) {
-    await Promise.all(data.web.map(async (w) => { try { Object.assign(w, publicDoc(await scrape({ ...opts.scrapeOptions, url: w.url }))); } catch (e) { w.error = e.message; } }));
+    await Promise.all(data.web.map(async (w) => { try { Object.assign(w, applyFocus(publicDoc(await scrape({ ...opts.scrapeOptions, url: w.url })), { maxChars: 4000, query: q, ...opts.scrapeOptions })); } catch (e) { w.error = e.message; } }));
   }
   const out = { success: true, data };
   if (unresponsive.size) out.warning = 'Some search engines did not answer: ' + [...unresponsive].join(', ');
@@ -628,8 +713,9 @@ async function search(opts) {
 async function shutdown() { try { if (browserP) await (await browserP).close(); } catch (_) {} }
 
 module.exports = {
-  scrape: async (o) => ({ success: true, data: publicDoc(await scrape(o)) }),
-  parse: async (o) => ({ success: true, data: await parseDoc(o) }),
+  scrape: async (o) => ({ success: true, data: applyFocus(publicDoc(await scrape(o)), o) }),
+  parse: async (o) => ({ success: true, data: applyFocus(await parseDoc(o), o) }),
+  focusText,
   map, startCrawl, getCrawl, crawlErrors, cancelCrawl, listCrawls, startExtract, getExtract, search, shutdown,
   status: () => ({ llm: !!llmReady(), search: !!S.searxng, documents: !!S.docling, concurrency: S.concurrency, crawlMaxPages: S.crawlMaxPages }),
 };
