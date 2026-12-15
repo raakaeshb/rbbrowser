@@ -1,0 +1,29 @@
+services:
+  rbbrowser:
+    build: .
+    container_name: rbbrowser
+    restart: unless-stopped
+    environment:
+      API_KEY: ${RBB_API_KEY:?set RBB_API_KEY in .env}
+      MAX_SESSIONS: "4"              # each browser needs ~300-600 MB RAM
+      DEFAULT_TIMEOUT_SEC: "1800"    # 30 min
+      MAX_TIMEOUT_SEC: "21600"       # 6 h
+      RETENTION_DAYS: "7"            # recordings/logs kept this long
+      # The URL your agents use to reach this service (service name on the Docker network)
+      PUBLIC_WS_BASE: "ws://rbbrowser:3900"
+    volumes:
+      - ./data:/data
+    shm_size: "1gb"
+    mem_limit: "4g"
+    # Only reachable from the VPS itself. Open the dashboard through an SSH tunnel.
+    ports:
+      - "127.0.0.1:3900:3900"
+    networks:
+      - agents
+
+networks:
+  agents:
+    # If your agent containers already share a network, put its name here
+    # and set external: true so they can reach ws://rbbrowser:3900
+    name: agents
+    external: false

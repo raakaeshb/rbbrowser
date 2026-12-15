@@ -1,0 +1,180 @@
+const http = require('http');
+const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+const { execFile } = require('child_process');
+const express = require('express');
+const { WebSocketServer, WebSocket } = require('ws');
+const config = require('./config');
+const mgr = require('./sessions');
+
+// ---------- API key ----------
+if (!config.apiKey) {
+  const keyFile = path.join(config.dataDir, 'api_key.txt');
+  if (fs.existsSync(keyFile)) config.apiKey = fs.readFileSync(keyFile, 'utf8').trim();
+  else {
+    config.apiKey = 'rbb_' + crypto.randomBytes(24).toString('base64url');
+    fs.writeFileSync(keyFile, config.apiKey, { mode: 0o600 });
+  }
+  console.log(`[rbbrowser] No API_KEY set. Using key stored in ${keyFile}`);
+}
+
+function keyFrom(req) {
+  const h = req.headers['x-api-key'] || (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  if (h) return h;
+  const u = new URL(req.url, 'http://x');
+  return u.searchParams.get('apiKey') || '';
+}
+
+function validKey(k) {
+  const a = Buffer.from(String(k));
+  const b = Buffer.from(config.apiKey);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function wsBase(req) {
+  const host = req.headers['x-forwarded-host'] || req.headers.host || `localhost:${config.port}`;
+  const proto = (req.headers['x-forwarded-proto'] || '').startsWith('https') ? 'wss' : 'ws';
+  return `${proto}://${host}`;
+}
+
+const app = express();
+app.use(express.json({ limit: '1mb' }));
+app.use('/', express.static(path.join(__dirname, '..', 'public')));
+app.get('/health', (_req, res) => res.json({ ok: true, running: mgr.runningCount(), max: config.maxSessions }));
+
+const api = express.Router();
+api.use((req, res, next) => (validKey(keyFrom(req)) ? next() : res.status(401).json({ error: 'invalid API key' })));
+
+const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => {
+  res.status(e.status || 500).json({ error: e.message });
+});
+
+// Sessions
+api.post('/sessions', wrap(async (req, res) => {
+  const s = await mgr.create(req.body || {});
+  res.status(201).json(mgr.publicView(s.id, wsBase(req)));
+}));
+api.get('/sessions', (req, res) => res.json(mgr.list(wsBase(req), req.query.status)));
+api.get('/sessions/:id', (req, res) => {
+  const s = mgr.publicView(req.params.id, wsBase(req));
+  s ? res.json(s) : res.status(404).json({ error: 'not found' });
+});
+api.post('/sessions/:id/stop', wrap(async (req, res) => {
+  if (!mgr.live.has(req.params.id)) return res.status(404).json({ error: 'not running' });
+  await mgr.stop(req.params.id, 'COMPLETED', 'stopped via API');
+  res.json(mgr.publicView(req.params.id, wsBase(req)));
+}));
+api.delete('/sessions/:id', wrap(async (req, res) => {
+  mgr.deleteSession(req.params.id) ? res.json({ deleted: true }) : res.status(404).json({ error: 'not found' });
+}));
+api.get('/sessions/:id/logs', (req, res) => {
+  if (!mgr.meta[req.params.id]) return res.status(404).json({ error: 'not found' });
+  res.json(mgr.logs(req.params.id, req.query.type));
+});
+api.get('/sessions/:id/recording', (req, res) => {
+  if (!mgr.meta[req.params.id]) return res.status(404).json({ error: 'not found' });
+  res.json(mgr.recording(req.params.id));
+});
+api.get('/sessions/:id/frames/:n.jpg', (req, res) => {
+  const n = parseInt(req.params.n, 10);
+  if (!mgr.meta[req.params.id] || !Number.isInteger(n)) return res.status(404).end();
+  const f = path.join(mgr.sessionDir(req.params.id), 'frames', `${n}.jpg`);
+  fs.existsSync(f) ? res.sendFile(f) : res.status(404).end();
+});
+api.get('/sessions/:id/screenshot.jpg', (req, res) => {
+  const rt = mgr.live.get(req.params.id);
+  if (!rt?.lastFrame) return res.status(404).json({ error: 'no frame yet' });
+  res.type('image/jpeg').send(rt.lastFrame);
+});
+// Replay as MP4 (needs ffmpeg). Built once after the session ends, then cached.
+api.get('/sessions/:id/recording.mp4', wrap(async (req, res) => {
+  const id = req.params.id;
+  const m = mgr.meta[id];
+  if (!m) return res.status(404).json({ error: 'not found' });
+  if (m.status === 'RUNNING') return res.status(409).json({ error: 'session still running' });
+  const dir = mgr.sessionDir(id);
+  const out = path.join(dir, 'recording.mp4');
+  if (!fs.existsSync(out)) {
+    const frames = mgr.recording(id);
+    if (!frames.length) return res.status(404).json({ error: 'no frames recorded' });
+    const lines = [];
+    for (let i = 0; i < frames.length; i++) {
+      const next = frames[i + 1]?.t ?? frames[i].t + 1000;
+      lines.push(`file 'frames/${frames[i].n}.jpg'`, `duration ${Math.min(Math.max((next - frames[i].t) / 1000, 0.04), 10).toFixed(3)}`);
+    }
+    lines.push(`file 'frames/${frames[frames.length - 1].n}.jpg'`);
+    fs.writeFileSync(path.join(dir, 'concat.txt'), lines.join('\n'));
+    await new Promise((resolve, reject) => execFile('ffmpeg', [
+      '-y', '-f', 'concat', '-safe', '0', '-i', 'concat.txt',
+      '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2,fps=10', '-c:v', 'libx264', '-preset', 'veryfast',
+      '-pix_fmt', 'yuv420p', 'recording.mp4',
+    ], { cwd: dir, timeout: 300000 }, (err, _o, stderr) => (err ? reject(new Error('ffmpeg failed: ' + String(stderr).slice(-300))) : resolve())));
+  }
+  res.sendFile(out);
+}));
+
+// Contexts (saved logins / cookies / localStorage)
+api.post('/contexts', (req, res) => res.status(201).json(mgr.createContext(req.body?.name)));
+api.get('/contexts', (_req, res) => res.json(Object.values(mgr.contexts)));
+api.delete('/contexts/:id', wrap(async (req, res) => {
+  mgr.deleteContext(req.params.id) ? res.json({ deleted: true }) : res.status(404).json({ error: 'not found' });
+}));
+
+app.use('/v1', api);
+
+// ---------- WebSockets: CDP proxy for agents, live view for humans ----------
+const server = http.createServer(app);
+const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 256 * 1024 * 1024 });
+
+server.on('upgrade', (req, socket, head) => {
+  const u = new URL(req.url, 'http://x');
+  const connect = u.pathname.match(/^\/v1\/connect\/([\w-]+)$/);
+  const live = u.pathname.match(/^\/v1\/live\/([\w-]+)$/);
+  if ((!connect && !live) || !validKey(keyFrom(req))) {
+    socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+    return socket.destroy();
+  }
+  const id = (connect || live)[1];
+  if (!mgr.live.has(id)) {
+    socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+    return socket.destroy();
+  }
+  wss.handleUpgrade(req, socket, head, (client) => {
+    if (live) return mgr.addViewer(id, client);
+
+    const target = mgr.clientConnected(id);
+    const upstream = new WebSocket(target, { perMessageDeflate: false, maxPayload: 256 * 1024 * 1024 });
+    const pending = [];
+    let closed = false;
+    const closeBoth = () => {
+      if (closed) return;
+      closed = true;
+      try { client.close(); } catch (_) {}
+      try { upstream.close(); } catch (_) {}
+      mgr.clientDisconnected(id);
+    };
+    client.on('message', (data, isBinary) => {
+      if (upstream.readyState === WebSocket.OPEN) upstream.send(data, { binary: isBinary });
+      else pending.push([data, isBinary]);
+    });
+    upstream.on('open', () => { for (const [d, b] of pending) upstream.send(d, { binary: b }); pending.length = 0; });
+    upstream.on('message', (data, isBinary) => { if (client.readyState === WebSocket.OPEN) client.send(data, { binary: isBinary }); });
+    client.on('close', closeBoth);
+    upstream.on('close', closeBoth);
+    client.on('error', closeBoth);
+    upstream.on('error', closeBoth);
+  });
+});
+
+server.listen(config.port, config.host, () => {
+  console.log(`[rbbrowser] listening on http://${config.host}:${config.port}  (chrome: ${config.chromePath})`);
+});
+
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, async () => {
+    console.log('[rbbrowser] shutting down…');
+    await mgr.shutdown();
+    process.exit(0);
+  });
+}

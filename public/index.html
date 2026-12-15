@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rbbrowser</title>
+<style>
+  :root { --bg:#0f1115; --panel:#171a21; --line:#262a33; --text:#e6e8ec; --mute:#8b93a1; --acc:#5b9cff; --ok:#3fb950; --warn:#d29922; --err:#f85149; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--panel); position:sticky; top:0; z-index:5; }
+  header h1 { font-size:16px; margin:0; letter-spacing:.3px; }
+  header .stat { color:var(--mute); font-size:12px; margin-left:auto; }
+  button, select, input { font:inherit; color:var(--text); background:#1f2430; border:1px solid var(--line); border-radius:6px; padding:6px 10px; }
+  button { cursor:pointer; } button:hover { border-color:var(--acc); }
+  button.primary { background:var(--acc); border-color:var(--acc); color:#fff; }
+  button.danger { color:var(--err); }
+  main { display:grid; grid-template-columns: 340px 1fr; height:calc(100vh - 50px); }
+  aside { border-right:1px solid var(--line); overflow:auto; padding:12px; }
+  section.detail { overflow:auto; padding:16px; }
+  h2 { font-size:12px; text-transform:uppercase; color:var(--mute); letter-spacing:.8px; margin:16px 0 8px; display:flex; align-items:center; justify-content:space-between; }
+  .item { padding:8px 10px; border:1px solid var(--line); border-radius:8px; margin-bottom:6px; cursor:pointer; background:var(--panel); }
+  .item.active { border-color:var(--acc); }
+  .item .id { font-family:ui-monospace, monospace; font-size:12px; }
+  .item .sub { color:var(--mute); font-size:12px; }
+  .badge { font-size:11px; padding:1px 7px; border-radius:10px; border:1px solid currentColor; float:right; }
+  .RUNNING { color:var(--ok); } .COMPLETED { color:var(--mute); } .TIMED_OUT { color:var(--warn); } .ERROR { color:var(--err); }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }
+  .row input[type=text] { flex:1; min-width:160px; }
+  .screen { position:relative; background:#000; border:1px solid var(--line); border-radius:8px; overflow:hidden; outline:none; max-width:100%; }
+  .screen img { display:block; width:100%; height:auto; user-select:none; -webkit-user-drag:none; }
+  .screen:focus { border-color:var(--acc); }
+  .screen .hint { position:absolute; inset:auto 8px 8px auto; font-size:11px; color:var(--mute); background:#000a; padding:2px 6px; border-radius:4px; }
+  .empty { color:var(--mute); padding:40px; text-align:center; }
+  .tabs { display:flex; gap:4px; margin:14px 0 6px; }
+  .tabs button.on { border-color:var(--acc); color:var(--acc); }
+  .logs { font-family:ui-monospace, monospace; font-size:12px; background:var(--panel); border:1px solid var(--line); border-radius:8px; max-height:340px; overflow:auto; }
+  .logs div { padding:3px 8px; border-bottom:1px solid #1d2028; white-space:pre-wrap; word-break:break-all; }
+  .logs .t { color:var(--mute); margin-right:6px; } .logs .error { color:var(--err); } .logs .warn, .logs .warning { color:var(--warn); }
+  .kv { display:grid; grid-template-columns: 120px 1fr; gap:4px 10px; font-size:13px; margin-bottom:12px; }
+  .kv div:nth-child(odd) { color:var(--mute); }
+  code { font-family:ui-monospace, monospace; font-size:12px; background:#1f2430; padding:1px 5px; border-radius:4px; word-break:break-all; }
+  input[type=range] { flex:1; }
+  #login { max-width:420px; margin:12vh auto; background:var(--panel); padding:24px; border-radius:12px; border:1px solid var(--line); }
+  #login input { width:100%; margin:10px 0; }
+  @media (max-width: 800px) {
+    main { grid-template-columns: 1fr; height:auto; }
+    aside { border-right:none; border-bottom:1px solid var(--line); max-height:45vh; }
+  }
+</style>
+</head>
+<body>
+<div id="login" hidden>
+  <h3 style="margin-top:0">rbbrowser</h3>
+  <div style="color:var(--mute)">Enter the API key (from <code>API_KEY</code> or <code>data/api_key.txt</code>).</div>
+  <input id="keyInput" type="password" placeholder="API key">
+  <button class="primary" id="keyBtn">Continue</button>
+  <div id="keyErr" style="color:var(--err);margin-top:8px"></div>
+</div>
+
+<div id="app" hidden>
+<header>
+  <h1>rbbrowser</h1>
+  <button class="primary" id="newBtn">+ New session</button>
+  <span class="stat" id="stat"></span>
+  <button id="logoutBtn" title="Forget API key">Log out</button>
+</header>
+<main>
+  <aside>
+    <h2>Saved logins (contexts) <button id="newCtxBtn">+ Add</button></h2>
+    <div id="ctxList"></div>
+    <h2>Sessions
+      <select id="filter"><option value="">All</option><option>RUNNING</option><option>COMPLETED</option><option>TIMED_OUT</option><option>ERROR</option></select>
+    </h2>
+    <div id="sesList"></div>
+  </aside>
+  <section class="detail" id="detail"><div class="empty">Pick a session, or start a new one.</div></section>
+</main>
+</div>
+
+<script>
+let KEY = '';
+try { KEY = localStorage.getItem('rbb_key') || ''; } catch (_) {}
+let selected = null, liveWs = null, replay = null, contexts = [];
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
+
+async function api(path, method = 'GET', body) {
+  const r = await fetch('/v1' + path, { method, headers: { 'x-api-key': KEY, 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
+  if (r.status === 401) { showLogin('Invalid API key'); throw new Error('unauthorized'); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+function showLogin(msg) { $('#app').hidden = true; $('#login').hidden = false; $('#keyErr').textContent = msg || ''; }
+$('#keyBtn').onclick = async () => {
+  KEY = $('#keyInput').value.trim();
+  try { await api('/sessions?status=RUNNING'); } catch (_) { return; }
+  try { localStorage.setItem('rbb_key', KEY); } catch (_) {}
+  start();
+};
+$('#keyInput').onkeydown = (e) => { if (e.key === 'Enter') $('#keyBtn').click(); };
+$('#logoutBtn').onclick = () => { try { localStorage.removeItem('rbb_key'); } catch (_) {} KEY = ''; showLogin(); };
+
+function ago(iso) {
+  if (!iso) return '';
+  const s = Math.round((Date.now() - new Date(iso)) / 1000);
+  if (s < 60) return s + 's ago'; if (s < 3600) return Math.round(s / 60) + 'm ago';
+  if (s < 86400) return Math.round(s / 3600) + 'h ago'; return Math.round(s / 86400) + 'd ago';
+}
+function dur(sec) { return sec < 60 ? sec + 's' : Math.floor(sec / 60) + 'm ' + (sec % 60) + 's'; }
+
+async function refresh() {
+  try {
+    const [ses, ctx, health] = await Promise.all([api('/sessions' + ($('#filter').value ? '?status=' + $('#filter').value : '')), api('/contexts'), fetch('/health').then((r) => r.json())]);
+    contexts = ctx;
+    $('#stat').textContent = `${health.running}/${health.max} running`;
+    $('#sesList').innerHTML = ses.length ? ses.map((s) => `
+      <div class="item ${s.id === selected ? 'active' : ''}" data-id="${s.id}">
+        <span class="badge ${s.status}">${s.status.replace('_', ' ')}</span>
+        <div class="id">${s.id}</div>
+        <div class="sub">${ago(s.createdAt)} · ${dur(s.durationSec)}${s.contextId ? ' · 🔑 ' + esc(ctxName(s.contextId)) : ''}${s.userMetadata?.agent ? ' · ' + esc(s.userMetadata.agent) : ''}</div>
+      </div>`).join('') : '<div class="sub" style="color:var(--mute)">No sessions yet.</div>';
+    $('#sesList').querySelectorAll('.item').forEach((el) => el.onclick = () => select(el.dataset.id));
+    $('#ctxList').innerHTML = ctx.length ? ctx.map((c) => `
+      <div class="item" style="cursor:default">
+        <div><b>${esc(c.name)}</b> ${c.inUseBy ? '<span class="badge RUNNING">in use</span>' : ''}</div>
+        <div class="sub"><code>${c.id}</code></div>
+        <div class="row" style="margin:6px 0 0">
+          <button data-open="${c.id}" ${c.inUseBy ? 'disabled' : ''}>Open to log in</button>
+          <button class="danger" data-del="${c.id}" ${c.inUseBy ? 'disabled' : ''}>Delete</button>
+        </div>
+      </div>`).join('') : '<div class="sub" style="color:var(--mute)">None yet. Add one, open it, and log in to a site by hand — your agents can then reuse that login.</div>';
+    $('#ctxList').querySelectorAll('[data-open]').forEach((b) => b.onclick = () => newSession(b.dataset.open));
+    $('#ctxList').querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => {
+      if (!confirm('Delete this saved login? This cannot be undone.')) return;
+      try { await api('/contexts/' + b.dataset.del, 'DELETE'); refresh(); } catch (e) { alert(e.message); }
+    });
+  } catch (e) { console.warn(e); }
+}
+const ctxName = (id) => contexts.find((c) => c.id === id)?.name || id;
+
+$('#filter').onchange = refresh;
+$('#newCtxBtn').onclick = async () => {
+  const name = prompt('Name for this saved login (e.g. "gmail-kabir", "linkedin")');
+  if (!name) return;
+  try { await api('/contexts', 'POST', { name }); refresh(); } catch (e) { alert(e.message); }
+};
+$('#newBtn').onclick = () => newSession(null);
+
+async function newSession(contextId) {
+  try {
+    const s = await api('/sessions', 'POST', { keepAlive: true, userMetadata: { agent: 'dashboard' }, ...(contextId ? { context: { id: contextId, persist: true } } : {}) });
+    await refresh(); select(s.id);
+  } catch (e) { alert(e.message); }
+}
+
+function cleanupDetail() {
+  if (liveWs) { liveWs.onclose = null; liveWs.close(); liveWs = null; }
+  if (replay) { clearTimeout(replay.timer); replay = null; }
+}
+
+async function select(id) {
+  cleanupDetail();
+  selected = id;
+  refresh();
+  const s = await api('/sessions/' + id);
+  const d = $('#detail');
+  const running = s.status === 'RUNNING';
+  d.innerHTML = `
+    <div class="row">
+      <b style="font-size:16px">${s.id}</b> <span class="badge ${s.status}" style="float:none">${s.status}</span>
+      <span style="flex:1"></span>
+      ${running ? '<button class="danger" id="stopBtn">Stop session</button>' : `<a href="/v1/sessions/${s.id}/recording.mp4?apiKey=${encodeURIComponent(KEY)}" download><button>Download MP4</button></a> <button class="danger" id="delBtn">Delete</button>`}
+    </div>
+    <div class="kv">
+      <div>Started</div><div>${new Date(s.createdAt).toLocaleString()}</div>
+      <div>Duration</div><div>${dur(s.durationSec)}${running ? ' (expires ' + new Date(s.expiresAt).toLocaleTimeString() + ')' : ''}</div>
+      ${s.contextId ? `<div>Saved login</div><div>${esc(ctxName(s.contextId))} ${s.persistContext ? '(saving changes)' : '(read-only)'}</div>` : ''}
+      ${running ? `<div>Connect URL</div><div><code>${esc(s.connectUrl)}?apiKey=…</code></div>` : ''}
+      ${s.error ? `<div>Note</div><div>${esc(s.error)}</div>` : ''}
+    </div>
+    ${running ? `
+      <div class="row">
+        <button id="backBtn" title="Back">←</button><button id="reloadBtn" title="Reload">⟳</button>
+        <input type="text" id="urlBar" placeholder="Go to URL…">
+        <button id="goBtn">Go</button>
+      </div>
+      <div class="screen" id="screen" tabindex="0"><img id="frame" alt=""><span class="hint">click to control · type when focused</span></div>
+      <div class="row" style="margin-top:8px">
+        <input type="text" id="typeBox" placeholder="Type text into the page (good on phones)">
+        <button id="typeBtn">Type</button><button data-key="Enter">Enter</button><button data-key="Tab">Tab</button><button data-key="Backspace">⌫</button>
+      </div>` : `
+      <div class="screen"><img id="frame" alt=""></div>
+      <div class="row" style="margin-top:8px">
+        <button id="playBtn">▶</button>
+        <input type="range" id="seek" min="0" value="0">
+        <select id="speed"><option value="1">1×</option><option value="2" selected>2×</option><option value="4">4×</option><option value="8">8×</option></select>
+        <span id="pos" style="color:var(--mute);font-size:12px;min-width:90px"></span>
+      </div>`}
+    <div class="tabs">${['all', 'console', 'network', 'navigation', 'system'].map((t) => `<button data-tab="${t}" class="${t === 'all' ? 'on' : ''}">${t}</button>`).join('')}</div>
+    <div class="logs" id="logs"></div>`;
+
+  if (running) {
+    $('#stopBtn').onclick = async () => { await api(`/sessions/${id}/stop`, 'POST'); select(id); };
+    startLive(id);
+  } else {
+    $('#delBtn').onclick = async () => { if (!confirm('Delete this session and its recording?')) return; await api('/sessions/' + id, 'DELETE'); selected = null; d.innerHTML = '<div class="empty">Deleted.</div>'; refresh(); };
+    startReplay(id);
+  }
+  let logs = await api(`/sessions/${id}/logs`);
+  let tab = 'all';
+  const t0 = new Date(s.createdAt).getTime();
+  const render = () => {
+    const rows = logs.filter((l) => tab === 'all' || l.type === tab).slice(-1500);
+    $('#logs').innerHTML = rows.map((l) => {
+      const txt = l.type === 'network' ? `${l.phase === 'request' ? '→ ' + l.method : l.phase === 'response' ? '← ' + l.status : '✕ ' + (l.error || '')} ${l.url}`
+        : l.type === 'navigation' ? '↪ ' + l.url : l.text;
+      return `<div class="${esc(l.level || '')}"><span class="t">+${((l.t - t0) / 1000).toFixed(1)}s</span>[${l.type}] ${esc(txt)}</div>`;
+    }).join('') || '<div style="color:var(--mute)">No logs.</div>';
+    $('#logs').scrollTop = 1e9;
+  };
+  document.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => {
+    tab = b.dataset.tab; document.querySelectorAll('[data-tab]').forEach((x) => x.classList.toggle('on', x === b)); render();
+  });
+  render();
+  if (liveWs) liveWs.onLog = (e) => { logs.push(e); render(); };
+}
+
+function startLive(id) {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const ws = new WebSocket(`${proto}://${location.host}/v1/live/${id}?apiKey=${encodeURIComponent(KEY)}`);
+  liveWs = ws;
+  let meta = { w: 1280, h: 800 };
+  const img = $('#frame'), screen = $('#screen');
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.type === 'frame') { img.src = 'data:image/jpeg;base64,' + m.data; meta = m.meta || meta; if (document.activeElement !== $('#urlBar') && meta.url) $('#urlBar').placeholder = meta.url; }
+    else if (m.type === 'log') ws.onLog && ws.onLog(m.entry);
+    else if (m.type === 'ended') setTimeout(() => select(id), 500);
+  };
+  ws.onclose = () => setTimeout(() => { if (selected === id) select(id); }, 1500);
+  const send = (o) => ws.readyState === 1 && ws.send(JSON.stringify(o));
+  const pt = (e) => { const r = img.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * meta.w, y: (e.clientY - r.top) / r.height * meta.h }; };
+  img.addEventListener('click', (e) => { screen.focus(); send({ type: 'click', ...pt(e) }); });
+  img.addEventListener('wheel', (e) => { e.preventDefault(); send({ type: 'wheel', dx: e.deltaX, dy: e.deltaY }); }, { passive: false });
+  screen.addEventListener('keydown', (e) => {
+    if (e.metaKey) return;
+    e.preventDefault();
+    if (e.ctrlKey || e.altKey) { if (e.key.length === 1 || /^[A-Z]/.test(e.key)) send({ type: 'key', key: (e.ctrlKey ? 'Control+' : '') + (e.altKey ? 'Alt+' : '') + e.key }); return; }
+    if (e.key.length === 1) send({ type: 'type', text: e.key }); else send({ type: 'key', key: e.key });
+  });
+  screen.addEventListener('paste', (e) => { e.preventDefault(); send({ type: 'type', text: e.clipboardData.getData('text') }); });
+  const go = () => { const u = $('#urlBar').value.trim(); if (u) { send({ type: 'goto', url: u }); $('#urlBar').value = ''; $('#urlBar').placeholder = u; } };
+  $('#goBtn').onclick = go;
+  $('#urlBar').onkeydown = (e) => { if (e.key === 'Enter') go(); };
+  $('#backBtn').onclick = () => send({ type: 'back' });
+  $('#reloadBtn').onclick = () => send({ type: 'reload' });
+  $('#typeBtn').onclick = () => { send({ type: 'type', text: $('#typeBox').value }); $('#typeBox').value = ''; };
+  $('#typeBox').onkeydown = (e) => { if (e.key === 'Enter') { $('#typeBtn').click(); } };
+  document.querySelectorAll('[data-key]').forEach((b) => b.onclick = () => send({ type: 'key', key: b.dataset.key }));
+}
+
+async function startReplay(id) {
+  const frames = await api(`/sessions/${id}/recording`);
+  const img = $('#frame');
+  if (!frames.length) { img.replaceWith(Object.assign(document.createElement('div'), { className: 'empty', textContent: 'No recording for this session.' })); return; }
+  const src = (i) => `/v1/sessions/${id}/frames/${frames[i].n}.jpg?apiKey=${encodeURIComponent(KEY)}`;
+  const t0 = frames[0].t, total = frames[frames.length - 1].t - t0;
+  replay = { i: 0, playing: false, timer: null };
+  const seek = $('#seek'); seek.max = frames.length - 1;
+  const show = (i) => {
+    replay.i = i; img.src = src(i); seek.value = i;
+    $('#pos').textContent = `${((frames[i].t - t0) / 1000).toFixed(1)}s / ${(total / 1000).toFixed(1)}s`;
+    if (frames[i + 1]) new Image().src = src(i + 1);
+  };
+  const tick = () => {
+    if (!replay || !replay.playing) return;
+    if (replay.i >= frames.length - 1) { replay.playing = false; $('#playBtn').textContent = '▶'; return; }
+    const gap = Math.min((frames[replay.i + 1].t - frames[replay.i].t) / +$('#speed').value, 1500);
+    replay.timer = setTimeout(() => { show(replay.i + 1); tick(); }, Math.max(gap, 16));
+  };
+  $('#playBtn').onclick = () => {
+    replay.playing = !replay.playing; $('#playBtn').textContent = replay.playing ? '❚❚' : '▶';
+    if (replay.playing) { if (replay.i >= frames.length - 1) show(0); tick(); } else clearTimeout(replay.timer);
+  };
+  seek.oninput = () => { clearTimeout(replay.timer); show(+seek.value); if (replay.playing) tick(); };
+  show(0);
+}
+
+function start() {
+  $('#login').hidden = true; $('#app').hidden = false;
+  refresh(); setInterval(refresh, 4000);
+  if (location.hash.length > 1) select(location.hash.slice(1)).catch(() => {});
+}
+KEY ? api('/sessions?status=RUNNING').then(start).catch(() => {}) : showLogin();
+</script>
+</body>
+</html>

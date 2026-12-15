@@ -1,0 +1,37 @@
+# Hostinger Docker Manager deploy (no build step): pulls this repo's code at start-up.
+# Project environment needs: API_KEY=...
+services:
+  rbbrowser:
+    image: mcr.microsoft.com/playwright:v1.49.0-noble
+    container_name: rbbrowser
+    restart: unless-stopped
+    environment:
+      API_KEY: ${API_KEY}
+      DATA_DIR: /data
+      PORT: "3900"
+      MAX_SESSIONS: "4"
+      RETENTION_DAYS: "7"
+      REPO_TARBALL: https://codeload.github.com/raakaeshb/rbbrowser/tar.gz/refs/heads/main
+    volumes:
+      - data:/data
+      - npmcache:/root/.npm
+    shm_size: "1gb"
+    mem_limit: "4g"
+    ports:
+      - "127.0.0.1:3900:3900"     # for programs on the VPS itself
+      - "172.17.0.1:3900:3900"    # for agent containers (Docker bridge gateway)
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        rm -rf /app && mkdir -p /app && cd /app
+        node -e "fetch(process.env.REPO_TARBALL).then(r=>{if(!r.ok)throw new Error(r.status);return r.arrayBuffer()}).then(b=>require('fs').writeFileSync('/tmp/src.tgz',Buffer.from(b)))"
+        tar -xzf /tmp/src.tgz --strip-components=1
+        npm install --omit=dev --no-audit --no-fund
+        command -v ffmpeg >/dev/null || (apt-get update -qq && apt-get install -y -qq ffmpeg >/dev/null 2>&1 && echo ffmpeg-ready) &
+        exec node src/server.js
+volumes:
+  data:
+    name: rbbrowser_data
+  npmcache:

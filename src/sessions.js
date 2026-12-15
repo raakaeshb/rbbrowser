@@ -1,0 +1,411 @@
+const { spawn } = require('child_process');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const { EventEmitter } = require('events');
+const { chromium } = require('playwright-core');
+const config = require('./config');
+
+const SESSIONS_FILE = path.join(config.dataDir, 'sessions.json');
+const CONTEXTS_FILE = path.join(config.dataDir, 'contexts.json');
+
+function newId(prefix) {
+  return prefix + '_' + crypto.randomBytes(9).toString('base64url');
+}
+
+function readJson(file, fallback) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) { return fallback; }
+}
+
+function writeJsonAtomic(file, obj) {
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2));
+  fs.renameSync(tmp, file);
+}
+
+class Manager extends EventEmitter {
+  constructor() {
+    super();
+    this.meta = readJson(SESSIONS_FILE, {});      // id -> persisted metadata
+    this.contexts = readJson(CONTEXTS_FILE, {});  // id -> context metadata
+    this.live = new Map();                         // id -> runtime state
+    // Crash recovery: anything left RUNNING did not shut down cleanly
+    for (const m of Object.values(this.meta)) {
+      if (m.status === 'RUNNING') { m.status = 'ERROR'; m.error = 'server restarted'; m.endedAt = m.endedAt || new Date().toISOString(); }
+    }
+    for (const c of Object.values(this.contexts)) c.inUseBy = null;
+    fs.rmSync(path.join(config.dataDir, 'tmp'), { recursive: true, force: true });
+    fs.mkdirSync(path.join(config.dataDir, 'tmp'), { recursive: true });
+    this.saveMeta();
+    this.saveContexts();
+    setInterval(() => this.cleanupOld(), 60 * 60 * 1000).unref();
+  }
+
+  saveMeta() { writeJsonAtomic(SESSIONS_FILE, this.meta); }
+  saveContexts() { writeJsonAtomic(CONTEXTS_FILE, this.contexts); }
+
+  sessionDir(id) { return path.join(config.dataDir, 'sessions', id); }
+  contextDir(id) { return path.join(config.dataDir, 'contexts', id); }
+
+  runningCount() { return this.live.size; }
+
+  // ---------- contexts (saved logins) ----------
+  createContext(name) {
+    const id = newId('ctx');
+    fs.mkdirSync(this.contextDir(id), { recursive: true });
+    this.contexts[id] = { id, name: name || id, createdAt: new Date().toISOString(), lastUsedAt: null, inUseBy: null };
+    this.saveContexts();
+    return this.contexts[id];
+  }
+
+  deleteContext(id) {
+    const c = this.contexts[id];
+    if (!c) return false;
+    if (c.inUseBy) throw Object.assign(new Error('context is in use by session ' + c.inUseBy), { status: 409 });
+    fs.rmSync(this.contextDir(id), { recursive: true, force: true });
+    delete this.contexts[id];
+    this.saveContexts();
+    return true;
+  }
+
+  // ---------- sessions ----------
+  async create(opts = {}) {
+    if (!config.chromePath) throw Object.assign(new Error('No Chrome/Chromium found. Set CHROME_PATH.'), { status: 500 });
+    if (this.live.size >= config.maxSessions) {
+      throw Object.assign(new Error(`concurrency limit reached (${config.maxSessions})`), { status: 429 });
+    }
+    const id = newId('ses');
+    const timeoutSec = Math.min(Math.max(parseInt(opts.timeout || config.defaultTimeoutSec, 10), 30), config.maxTimeoutSec);
+    const width = Math.min(Math.max(parseInt(opts.viewport?.width || 1280, 10), 320), 3840);
+    const height = Math.min(Math.max(parseInt(opts.viewport?.height || 800, 10), 240), 2160);
+    const keepAlive = !!opts.keepAlive;
+    const record = opts.recordSession !== false;
+    const dir = this.sessionDir(id);
+    fs.mkdirSync(path.join(dir, 'frames'), { recursive: true });
+
+    // Pick the Chrome profile: a saved context, or a throwaway one
+    let userDataDir;
+    let contextId = null;
+    let persist = false;
+    if (opts.context?.id) {
+      const c = this.contexts[opts.context.id];
+      if (!c) throw Object.assign(new Error('unknown context ' + opts.context.id), { status: 404 });
+      contextId = c.id;
+      persist = opts.context.persist !== false;
+      if (persist) {
+        if (c.inUseBy) throw Object.assign(new Error('context is in use by session ' + c.inUseBy), { status: 409 });
+        c.inUseBy = id;
+        userDataDir = this.contextDir(c.id);
+      } else {
+        userDataDir = path.join(config.dataDir, 'tmp', id);
+        fs.cpSync(this.contextDir(c.id), userDataDir, {
+          recursive: true,
+          filter: (src) => !/Singleton(Lock|Socket|Cookie)$/.test(src),
+        });
+      }
+      c.lastUsedAt = new Date().toISOString();
+      this.saveContexts();
+    } else {
+      userDataDir = path.join(config.dataDir, 'tmp', id);
+      fs.mkdirSync(userDataDir, { recursive: true });
+    }
+    // Remove stale Chrome locks left by an unclean shutdown
+    for (const f of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) {
+      try { fs.rmSync(path.join(userDataDir, f), { force: true }); } catch (_) {}
+    }
+
+    const args = [
+      '--headless=new',
+      '--remote-debugging-port=0',
+      '--remote-debugging-address=127.0.0.1',
+      `--user-data-dir=${userDataDir}`,
+      `--window-size=${width},${height}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-dev-shm-usage',
+      '--disable-background-timer-throttling',
+      '--disable-backgrounding-occluded-windows',
+      '--disable-renderer-backgrounding',
+      '--password-store=basic',
+      '--use-mock-keychain',
+    ];
+    if (config.noSandbox || (process.getuid && process.getuid() === 0)) args.push('--no-sandbox');
+    if (opts.proxy?.server) args.push(`--proxy-server=${opts.proxy.server}`);
+    if (Array.isArray(opts.extraArgs)) args.push(...opts.extraArgs.filter((a) => typeof a === 'string' && a.startsWith('--')));
+    args.push('about:blank');
+
+    const proc = spawn(config.chromePath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const wsUrl = await new Promise((resolve, reject) => {
+      let buf = '';
+      const timer = setTimeout(() => reject(new Error('Chrome did not start in time')), 20000);
+      proc.stderr.on('data', (d) => {
+        buf += d.toString();
+        const m = buf.match(/DevTools listening on (ws:\/\/\S+)/);
+        if (m) { clearTimeout(timer); resolve(m[1]); }
+      });
+      proc.on('exit', (code) => { clearTimeout(timer); reject(new Error('Chrome exited early: ' + code + '\n' + buf.slice(-800))); });
+    }).catch((e) => {
+      try { proc.kill('SIGKILL'); } catch (_) {}
+      if (contextId && persist) { this.contexts[contextId].inUseBy = null; this.saveContexts(); }
+      throw e;
+    });
+
+    const now = new Date();
+    const m = {
+      id,
+      status: 'RUNNING',
+      createdAt: now.toISOString(),
+      endedAt: null,
+      expiresAt: new Date(now.getTime() + timeoutSec * 1000).toISOString(),
+      timeoutSec,
+      keepAlive,
+      recorded: record,
+      viewport: { width, height },
+      contextId,
+      persistContext: persist,
+      userMetadata: opts.userMetadata || null,
+      frames: 0,
+      logLines: 0,
+      error: null,
+    };
+    this.meta[id] = m;
+    this.saveMeta();
+
+    const rt = {
+      id, proc, wsUrl, userDataDir, persist, contextId,
+      clients: 0, everConnected: false, graceTimer: null,
+      viewers: new Set(),
+      frameLog: fs.createWriteStream(path.join(dir, 'frames.ndjson'), { flags: 'a' }),
+      log: fs.createWriteStream(path.join(dir, 'logs.ndjson'), { flags: 'a' }),
+      lastFrame: null, lastMeta: null, frameNo: 0,
+      browser: null, currentPage: null, cdp: null, pages: [],
+      closing: false,
+    };
+    this.live.set(id, rt);
+    rt.timeoutTimer = setTimeout(() => this.stop(id, 'TIMED_OUT'), timeoutSec * 1000);
+    proc.on('exit', () => { if (!rt.closing) this.stop(id, 'ERROR', 'browser process exited'); });
+
+    try {
+      await this.attachObserver(rt, record);
+    } catch (e) {
+      this.writeLog(rt, { type: 'system', level: 'error', text: 'observer failed: ' + e.message });
+    }
+    this.writeLog(rt, { type: 'system', text: 'session started' });
+    return this.publicView(id);
+  }
+
+  writeLog(rt, entry) {
+    const m = this.meta[rt.id];
+    if (!m || m.logLines >= config.maxLogLines) return;
+    m.logLines++;
+    const line = JSON.stringify({ t: Date.now(), ...entry });
+    rt.log.write(line + '\n');
+    for (const v of rt.viewers) {
+      try { v.send(JSON.stringify({ type: 'log', entry: JSON.parse(line) })); } catch (_) {}
+    }
+  }
+
+  // The server keeps its own CDP connection to watch pages, record frames and collect logs
+  async attachObserver(rt, record) {
+    const browser = await chromium.connectOverCDP(rt.wsUrl);
+    rt.browser = browser;
+    const ctx = browser.contexts()[0];
+    const watchPage = (page) => {
+      rt.pages.push(page);
+      page.on('console', (msg) => msg.text().startsWith('--playwright--') ? null : this.writeLog(rt, { type: 'console', level: msg.type(), text: msg.text().slice(0, 4000), url: page.url() }));
+      page.on('pageerror', (err) => this.writeLog(rt, { type: 'console', level: 'error', text: String(err).slice(0, 4000), url: page.url() }));
+      page.on('request', (req) => this.writeLog(rt, { type: 'network', phase: 'request', method: req.method(), url: req.url().slice(0, 2000), resourceType: req.resourceType() }));
+      page.on('response', (res) => this.writeLog(rt, { type: 'network', phase: 'response', status: res.status(), url: res.url().slice(0, 2000) }));
+      page.on('requestfailed', (req) => this.writeLog(rt, { type: 'network', phase: 'failed', url: req.url().slice(0, 2000), error: req.failure()?.errorText }));
+      page.on('framenavigated', (f) => { if (f === page.mainFrame()) this.writeLog(rt, { type: 'navigation', url: f.url() }); });
+      page.on('close', () => {
+        rt.pages = rt.pages.filter((p) => p !== page);
+        if (rt.currentPage === page) {
+          const next = rt.pages[rt.pages.length - 1];
+          if (next) this.focusPage(rt, next, record).catch(() => {});
+          else rt.currentPage = null;
+        }
+      });
+      this.focusPage(rt, page, record).catch(() => {});
+    };
+    ctx.pages().forEach(watchPage);
+    ctx.on('page', watchPage);
+  }
+
+  // Screencast the most recently opened page (what a human would be looking at)
+  async focusPage(rt, page, record) {
+    if (rt.closing) return;
+    if (rt.cdp) { try { await rt.cdp.send('Page.stopScreencast'); await rt.cdp.detach(); } catch (_) {} }
+    rt.currentPage = page;
+    const cdp = await page.context().newCDPSession(page);
+    rt.cdp = cdp;
+    const m = this.meta[rt.id];
+    cdp.on('Page.screencastFrame', async ({ data, metadata, sessionId }) => {
+      cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => {});
+      if (rt.closing) return;
+      const buf = Buffer.from(data, 'base64');
+      rt.lastFrame = buf;
+      rt.lastMeta = { w: metadata.deviceWidth, h: metadata.deviceHeight, url: page.url() };
+      if (record) {
+        const n = rt.frameNo++;
+        fs.writeFile(path.join(this.sessionDir(rt.id), 'frames', `${n}.jpg`), buf, () => {});
+        rt.frameLog.write(JSON.stringify({ n, t: Date.now() }) + '\n');
+        m.frames = rt.frameNo;
+      }
+      const msg = JSON.stringify({ type: 'frame', data, meta: rt.lastMeta });
+      for (const v of rt.viewers) { try { v.send(msg); } catch (_) {} }
+    });
+    await cdp.send('Page.startScreencast', {
+      format: 'jpeg', quality: config.screencastQuality,
+      maxWidth: this.meta[rt.id].viewport.width, maxHeight: this.meta[rt.id].viewport.height,
+      everyNthFrame: 1,
+    });
+  }
+
+  // ---------- live view input (take over the browser, e.g. to log in) ----------
+  async input(id, msg) {
+    const rt = this.live.get(id);
+    const page = rt?.currentPage;
+    if (!page) return;
+    switch (msg.type) {
+      case 'click': await page.mouse.click(msg.x, msg.y, { button: msg.button || 'left', clickCount: msg.clickCount || 1 }); break;
+      case 'move': await page.mouse.move(msg.x, msg.y); break;
+      case 'wheel': await page.mouse.wheel(msg.dx || 0, msg.dy || 0); break;
+      case 'key': await page.keyboard.press(msg.key); break;
+      case 'type': await page.keyboard.type(String(msg.text || '').slice(0, 5000)); break;
+      case 'goto': {
+        let url = String(msg.url || '');
+        if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+        await page.goto(url, { timeout: 30000 }).catch(() => {});
+        break;
+      }
+      case 'back': await page.goBack().catch(() => {}); break;
+      case 'reload': await page.reload().catch(() => {}); break;
+    }
+  }
+
+  addViewer(id, ws) {
+    const rt = this.live.get(id);
+    if (!rt) { ws.close(4004, 'not running'); return; }
+    rt.viewers.add(ws);
+    if (rt.lastFrame) ws.send(JSON.stringify({ type: 'frame', data: rt.lastFrame.toString('base64'), meta: rt.lastMeta }));
+    ws.on('message', (raw) => {
+      let msg; try { msg = JSON.parse(raw); } catch (_) { return; }
+      this.input(id, msg).catch((e) => this.writeLog(rt, { type: 'system', level: 'warn', text: 'live input failed: ' + e.message }));
+    });
+    ws.on('close', () => rt.viewers.delete(ws));
+  }
+
+  // ---------- agent CDP connections ----------
+  clientConnected(id) {
+    const rt = this.live.get(id);
+    if (!rt) return null;
+    rt.clients++;
+    rt.everConnected = true;
+    if (rt.graceTimer) { clearTimeout(rt.graceTimer); rt.graceTimer = null; }
+    this.writeLog(rt, { type: 'system', text: 'client connected' });
+    return rt.wsUrl;
+  }
+
+  clientDisconnected(id) {
+    const rt = this.live.get(id);
+    if (!rt) return;
+    rt.clients = Math.max(0, rt.clients - 1);
+    this.writeLog(rt, { type: 'system', text: 'client disconnected' });
+    if (rt.clients === 0 && !this.meta[id].keepAlive) {
+      rt.graceTimer = setTimeout(() => this.stop(id, 'COMPLETED'), config.disconnectGraceSec * 1000);
+    }
+  }
+
+  async stop(id, status = 'COMPLETED', error = null) {
+    const rt = this.live.get(id);
+    if (!rt || rt.closing) return;
+    rt.closing = true;
+    clearTimeout(rt.timeoutTimer);
+    if (rt.graceTimer) clearTimeout(rt.graceTimer);
+    this.writeLog(rt, { type: 'system', text: 'session ended: ' + status + (error ? ' (' + error + ')' : '') });
+    try { if (rt.cdp) await rt.cdp.send('Page.stopScreencast'); } catch (_) {}
+    // Ask Chrome to quit cleanly (Browser.close) so cookies/localStorage are flushed to the saved context
+    const exited = new Promise((r) => {
+      if (rt.proc.exitCode !== null) return r();
+      const t = setTimeout(() => { try { rt.proc.kill('SIGKILL'); } catch (_) {} r(); }, 8000);
+      rt.proc.once('exit', () => { clearTimeout(t); r(); });
+    });
+    try {
+      if (rt.browser && rt.proc.exitCode === null) {
+        const bcdp = await rt.browser.newBrowserCDPSession();
+        bcdp.send('Browser.close').catch(() => {});
+      } else rt.proc.kill('SIGTERM');
+    } catch (_) { try { rt.proc.kill('SIGTERM'); } catch (_) {} }
+    await exited;
+    for (const v of rt.viewers) { try { v.send(JSON.stringify({ type: 'ended', status })); v.close(); } catch (_) {} }
+    rt.frameLog.end();
+    rt.log.end();
+    if (!rt.persist) fs.rmSync(rt.userDataDir, { recursive: true, force: true });
+    if (rt.contextId && this.contexts[rt.contextId]?.inUseBy === id) {
+      this.contexts[rt.contextId].inUseBy = null;
+      this.saveContexts();
+    }
+    const m = this.meta[id];
+    m.status = status;
+    m.error = error;
+    m.endedAt = new Date().toISOString();
+    this.live.delete(id);
+    this.saveMeta();
+  }
+
+  publicView(id, base) {
+    const m = this.meta[id];
+    if (!m) return null;
+    const wsBase = config.publicWsBase || base || `ws://localhost:${config.port}`;
+    return {
+      ...m,
+      connectUrl: m.status === 'RUNNING' ? `${wsBase}/v1/connect/${id}` : null,
+      durationSec: Math.round(((m.endedAt ? new Date(m.endedAt) : new Date()) - new Date(m.createdAt)) / 1000),
+    };
+  }
+
+  list(base, status) {
+    return Object.keys(this.meta)
+      .map((id) => this.publicView(id, base))
+      .filter((s) => !status || s.status === status)
+      .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+  }
+
+  readNdjson(file) {
+    try {
+      return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    } catch (_) { return []; }
+  }
+
+  logs(id, type) {
+    const all = this.readNdjson(path.join(this.sessionDir(id), 'logs.ndjson'));
+    return type ? all.filter((e) => e.type === type) : all;
+  }
+
+  recording(id) {
+    return this.readNdjson(path.join(this.sessionDir(id), 'frames.ndjson'));
+  }
+
+  deleteSession(id) {
+    if (this.live.has(id)) throw Object.assign(new Error('stop the session first'), { status: 409 });
+    if (!this.meta[id]) return false;
+    fs.rmSync(this.sessionDir(id), { recursive: true, force: true });
+    delete this.meta[id];
+    this.saveMeta();
+    return true;
+  }
+
+  cleanupOld() {
+    const cutoff = Date.now() - config.retentionDays * 86400000;
+    for (const m of Object.values(this.meta)) {
+      if (m.status !== 'RUNNING' && m.endedAt && new Date(m.endedAt).getTime() < cutoff) this.deleteSession(m.id);
+    }
+  }
+
+  async shutdown() {
+    await Promise.all([...this.live.keys()].map((id) => this.stop(id, 'COMPLETED', 'server shutdown')));
+  }
+}
+
+module.exports = new Manager();

@@ -1,0 +1,106 @@
+# rbbrowser
+
+A self-hosted, Browserbase-style browser service for your AI agents. Agents ask for a browser over a
+REST API, connect with Playwright / Puppeteer / any CDP client, and every session is recorded with
+console + network logs. You watch (and take over) sessions live from a web dashboard, and keep
+logins in reusable "contexts".
+
+| Browserbase feature | rbbrowser |
+|---|---|
+| Sessions API + CDP connect URL | ✅ `POST /v1/sessions` → `connectUrl` |
+| Playwright / Puppeteer / Stagehand-local compatible | ✅ standard CDP websocket |
+| Live view (watch + interact) | ✅ dashboard, click/type/scroll/URL bar, works on phone |
+| Session replay | ✅ frame-by-frame player + MP4 download |
+| Console / network / navigation logs | ✅ per session, live-streamed |
+| Contexts (persistent cookies, localStorage, logins) | ✅ read-write or read-only |
+| Timeouts, keep-alive, concurrency limit | ✅ |
+| Proxies | ✅ bring your own (`proxy.server`) |
+| Multi-tenant, billing, global regions | ❌ (single owner, one VPS) |
+| CAPTCHA solving / anti-bot "stealth" | ❌ not included |
+
+## Run on your VPS (Docker)
+
+```bash
+# copy this folder to the VPS, then:
+cp .env.example .env
+sed -i "s|change-me|$(openssl rand -base64 32 | tr -d '/+=')|" .env
+docker compose up -d --build
+docker compose logs -f rbbrowser
+```
+
+The service listens on `127.0.0.1:3900` on the VPS and as `ws://rbbrowser:3900` on the `agents`
+Docker network. To let your agent containers reach it, either attach them to the `agents` network,
+or put the name of their existing network in `docker-compose.yml` with `external: true`.
+
+**Open the dashboard** from your laptop through an SSH tunnel (nothing is exposed publicly):
+
+```bash
+ssh -L 3900:localhost:3900 root@YOUR_VPS_IP
+# then open http://localhost:3900 and paste the API key from .env
+```
+
+If you later want it on a domain (e.g. `browser.rbclaw.tech`), put it behind a reverse proxy with
+HTTPS (Caddy/Nginx) — it needs WebSocket upgrades on `/v1/connect/*` and `/v1/live/*`. Never expose
+port 3900 over plain HTTP: the API key would travel in clear text.
+
+### Without Docker
+```bash
+npm install
+npx playwright-core install --with-deps chromium   # or set CHROME_PATH to an installed Chrome
+API_KEY=... node src/server.js
+```
+
+## Saved logins (contexts)
+
+1. Dashboard → **Saved logins → + Add** → name it (e.g. `linkedin`).
+2. **Open to log in** → a live browser opens → log in by hand (you type the password, not the agent).
+3. **Stop session**. Cookies and storage are saved to the context.
+4. Agents start sessions with `"context": {"id": "ctx_…", "persist": true}` and are already logged in.
+   Use `"persist": false` for a read-only copy (changes are thrown away; several agents can use it at once).
+
+A context with `persist: true` can be used by one session at a time (others get HTTP 409).
+
+## API
+
+All endpoints need `x-api-key: KEY` (or `Authorization: Bearer KEY`, or `?apiKey=KEY`).
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/v1/sessions` | body: `timeout` (s), `keepAlive`, `viewport {width,height}`, `context {id, persist}`, `proxy {server}`, `recordSession` (default true), `userMetadata` |
+| GET | `/v1/sessions?status=RUNNING` | list |
+| GET | `/v1/sessions/:id` | details incl. `connectUrl` |
+| POST | `/v1/sessions/:id/stop` | end now |
+| DELETE | `/v1/sessions/:id` | delete recording + logs |
+| GET | `/v1/sessions/:id/logs?type=console\|network\|navigation\|system` | |
+| GET | `/v1/sessions/:id/recording` | frame index `[{n,t}]` |
+| GET | `/v1/sessions/:id/recording.mp4` | MP4 replay (after the session ends) |
+| GET | `/v1/sessions/:id/screenshot.jpg` | latest frame of a running session |
+| POST/GET/DELETE | `/v1/contexts[/:id]` | saved logins |
+| WS | `/v1/connect/:id` | CDP endpoint for Playwright/Puppeteer |
+| WS | `/v1/live/:id` | live view stream (used by the dashboard) |
+
+Session lifecycle: a session ends when its timeout passes, when it is stopped, or
+`DISCONNECT_GRACE_SEC` (15 s) after the last client disconnects — unless `keepAlive: true`.
+Statuses: `RUNNING`, `COMPLETED`, `TIMED_OUT`, `ERROR`.
+
+## Settings (env vars)
+
+`API_KEY`, `PORT` (3900), `MAX_SESSIONS` (5), `DEFAULT_TIMEOUT_SEC` (1800), `MAX_TIMEOUT_SEC` (21600),
+`DISCONNECT_GRACE_SEC` (15), `RETENTION_DAYS` (7), `SCREENCAST_QUALITY` (55), `MAX_LOG_LINES` (50000),
+`PUBLIC_WS_BASE`, `CHROME_PATH`, `DATA_DIR`.
+
+## Sizing
+
+Each browser uses roughly 300–600 MB RAM and some CPU while pages load. On a 4-vCPU / 16 GB VPS that
+also runs your agents, `MAX_SESSIONS=4` is a safe start. Recordings are JPEG frames written only when
+the screen changes; a typical 5-minute session is a few MB.
+
+## Layout
+
+```
+src/server.js     REST API, auth, CDP websocket proxy, live view socket, MP4 export
+src/sessions.js   Chrome lifecycle, contexts, recording, logs, timeouts
+src/config.js     env settings
+public/index.html dashboard (single file)
+examples/         Python + Node clients, AGENT_TOOL.md to paste into agent instructions
+```
