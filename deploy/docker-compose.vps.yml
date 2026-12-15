@@ -66,14 +66,34 @@ services:
         command -v ffmpeg >/dev/null || (apt-get update -qq && apt-get install -y -qq ffmpeg >/dev/null 2>&1 && echo ffmpeg-ready) &
         exec node src/server.js
 
-  # Downloads the SearXNG config from this repo into a volume, then exits
+  # Writes the SearXNG config (kept inline, no download needed) into a volume, then exits
   searxng-config:
     image: alpine:3.20
-    network_mode: bridge
+    network_mode: none
     restart: "no"
     volumes:
       - searxng_config:/cfg
-    command: ["sh", "-c", "wget -qO /cfg/settings.yml https://raw.githubusercontent.com/raakaeshb/rbbrowser/main/deploy/searxng/settings.yml && echo settings-ready"]
+    environment:
+      SETTINGS: |
+        # Private SearXNG for rbbrowser agents. Only these keys override SearXNG's defaults.
+        use_default_settings: true
+        general:
+          instance_name: "rbbrowser search"
+          contact_url: "https://github.com/raakaeshb/rbbrowser"   # required by Wikipedia/Wikidata/OSM engines
+        server:
+          secret_key: "overridden-by-SEARXNG_SECRET"
+          limiter: false          # private instance, only our agents use it
+          public_instance: false
+          image_proxy: false
+        search:
+          safe_search: 0
+          formats:
+            - html
+            - json
+        outgoing:
+          request_timeout: 6.0
+          max_request_timeout: 12.0
+    command: ["sh", "-c", "printf '%s' \"$$SETTINGS\" > /cfg/settings.yml && echo settings-ready"]
 
   # Private web search engine (only reachable through rbbrowser)
   searxng:
