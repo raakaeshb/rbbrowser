@@ -108,3 +108,15 @@ Opt out with `"shareCookies": false` only for throwaway or privacy-sensitive bro
 **Don't block on a CAPTCHA.** Call `ask_human(page, "reason")`, then work on something else and come back with
 `wait_for_human(page, timeout=3600)`. Blocked sessions are parked for up to 1 hour, and several CAPTCHAs are
 sent to Rakesh as one alert, which he clears in a row. Never retry a blocked site in a loop.
+
+## Known sources from our server (tested Dec 2026)
+
+| Need | Use | Avoid (blocks our server at network level, no CAPTCHA to solve) |
+|---|---|---|
+| Indian stock quotes / charts | Yahoo Finance JSON `https://query1.finance.yahoo.com/v8/finance/chart/INFY.NS?range=1mo&interval=1d`, Google Finance `https://www.google.com/finance/quote/INFY:NSE`, Screener `https://www.screener.in/company/INFY/` | nseindia.com (incl. /api and nsearchives), api.bseindia.com |
+| Index levels, market news | thehindubusinessline.com/markets, economictimes.indiatimes.com/markets, moneycontrol.com news | |
+| Regulators | sebi.gov.in (plain read works), rbi.org.in (needs browser) | |
+| Flights | Google Flights (browser) `https://www.google.com/travel/flights?q=flights from HYD to BOM on 2027-01-10` | makemytrip.com, ixigo.com |
+
+If a site drops the connection (`ERR_HTTP2_PROTOCOL_ERROR`) or returns "Access Denied"/403/429, it is blocking our server outright:
+there is no CAPTCHA for Rakesh to solve. Switch to a source from this table instead of retrying.
