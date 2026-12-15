@@ -28,7 +28,8 @@ Every character you fetch goes into your context and costs tokens on every later
 |---|---|
 | Search the web | `POST /v2/search` `{"query": "...", "limit": 5}`; news: `"sources": ["news"]`; recent only: `"tbs": "qdr:w"` (d/w/m/y); add `"scrapeOptions": {"formats": ["markdown"]}` to also read each result |
 | Read a PDF/Word/Excel/PowerPoint/scan by URL | `POST /v2/parse` `{"url": "https://.../report.pdf"}` → `data.markdown` (tables kept). `/v2/scrape` on a `.pdf` URL does the same |
-| Read a local file | `POST /v2/parse` `{"file": "<base64>", "filename": "statement.pdf"}` (max ~40 MB) |
+| Read a file Rakesh sent you (anything under `/workspace/media/`) | `POST /v2/parse` `{"path": "/workspace/media/inbound/.../file.pdf"}`: rbbrowser reads it directly, even if your sandbox can't (no chmod needed) |
+| Read another local file | `POST /v2/parse` `{"file": "<base64>", "filename": "statement.pdf"}` (max ~40 MB) |
 | Content of one page | `POST /v2/scrape` `{"url": "...", "formats": ["markdown"]}` |
 | Page + its links / a screenshot | `"formats": ["markdown", "links", {"type": "screenshot", "fullPage": true}]` |
 | Whole page incl. menus | add `"onlyMainContent": false` |
@@ -120,3 +121,5 @@ sent to Rakesh as one alert, which he clears in a row. Never retry a blocked sit
 
 If a site drops the connection (`ERR_HTTP2_PROTOCOL_ERROR`) or returns "Access Denied"/403/429, it is blocking our server outright:
 there is no CAPTCHA for Rakesh to solve. Switch to a source from this table instead of retrying.
+
+Files Rakesh sends you can contain personal details: keep extracted text in your workspace only, never in shared notes, Drive or public links.

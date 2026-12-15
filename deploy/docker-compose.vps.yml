@@ -32,10 +32,13 @@ services:
       SEARXNG_URL: http://127.0.0.1:8080   # the searxng service below shares rbbrowser's network
       DOCLING_URL: http://127.0.0.1:5001   # the docling service below (PDF/Word/Excel/PowerPoint reader)
       PARSE_TIMEOUT_SEC: "900"
+      MEDIA_DIR: /oc-media
       REPO_TARBALL: https://codeload.github.com/raakaeshb/rbbrowser/tar.gz/refs/heads/main
     volumes:
       - data:/data
       - npmcache:/root/.npm
+      # OpenClaw's media folder (files you send the agents), read-only, so /v2/parse can open them by path
+      - /root/.openclaw/workspace/media:/oc-media:ro
     network_mode: bridge          # same network as the OpenClaw sandbox containers
     shm_size: "1gb"
     mem_limit: "4g"

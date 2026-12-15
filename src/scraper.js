@@ -22,6 +22,9 @@ const S = {
   searxng: (process.env.SEARXNG_URL || '').replace(/\/$/, ''),
   docling: (process.env.DOCLING_URL || '').replace(/\/$/, ''),
   parseTimeoutSec: parseInt(process.env.PARSE_TIMEOUT_SEC || '900', 10),
+  // OpenClaw's media folder, mounted read-only: agents pass the path they see in their sandbox
+  mediaDir: process.env.MEDIA_DIR || '',
+  mediaPrefixes: (process.env.MEDIA_PREFIXES || '/workspace/media,/root/.openclaw/workspace/media').split(',').map((x) => x.trim().replace(/\/$/, '')).filter(Boolean),
   userAgentNote: 'rbbrowser',
 };
 
@@ -683,13 +686,30 @@ async function parseDoc(opts) {
     label = checkUrl(opts.url);
     sourceA = { http_sources: [{ url: label }] };
     sourceB = { sources: [{ kind: 'http', url: label }] };
+  } else if (opts.path) {
+    // Read a file from OpenClaw's media folder (read-only mount), whatever its permissions
+    if (!S.mediaDir) throw httpErr(501, 'reading files by path is not enabled (MEDIA_DIR not set)');
+    const raw = String(opts.path).replace(/\\/g, '/');
+    const prefix = S.mediaPrefixes.find((p) => raw === p || raw.startsWith(p + '/'));
+    const rel = prefix ? raw.slice(prefix.length) : raw;
+    const full = path.resolve(S.mediaDir, '.' + (rel.startsWith('/') ? rel : '/' + rel));
+    if (!full.startsWith(path.resolve(S.mediaDir) + path.sep)) throw httpErr(403, 'path must be inside the media folder (e.g. /workspace/media/inbound/...)');
+    let st;
+    try { st = fs.statSync(full); } catch (_) { throw httpErr(404, 'file not found: ' + raw); }
+    if (!st.isFile()) throw httpErr(400, 'not a file: ' + raw);
+    if (st.size > 50 * 1024 * 1024) throw httpErr(413, 'file larger than 50 MB');
+    const filename = path.basename(full).replace(/[^\w.\- ]/g, '_');
+    label = filename;
+    const b64 = fs.readFileSync(full).toString('base64');
+    sourceA = { file_sources: [{ base64_string: b64, filename }] };
+    sourceB = { sources: [{ kind: 'file', base64_string: b64, filename }] };
   } else if (opts.file) {
     const filename = String(opts.filename || 'document.pdf').replace(/[^\w.\- ]/g, '_');
     label = filename;
     const b64 = String(opts.file).replace(/^data:[^,]*,/, '');
     sourceA = { file_sources: [{ base64_string: b64, filename }] };
     sourceB = { sources: [{ kind: 'file', base64_string: b64, filename }] };
-  } else throw httpErr(400, 'send "url" or "file" (base64) with "filename"');
+  } else throw httpErr(400, 'send "url", "path" (a file under /workspace/media/...) or "file" (base64) with "filename"');
 
   const post = (src) => doclingFetch('/v1/convert/source/async', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ options, ...src }) });
   let { r, body } = await post(sourceA).catch((e) => { throw httpErr(503, 'document reader not reachable (it may still be starting): ' + e.message); });
@@ -713,7 +733,7 @@ async function parseDoc(opts) {
   if (formats.includes('text')) data.text = doc.text_content || '';
   if (formats.includes('json')) data.document = doc.json_content || null;
   data.metadata = {
-    ...(opts.url ? { sourceURL: opts.url, url: opts.url } : { filename: label }),
+    ...(opts.url ? { sourceURL: opts.url, url: opts.url } : { filename: label, ...(opts.path ? { path: opts.path } : {}) }),
     title: doc.filename || label,
     status: res.body.status,
     processingTime: res.body.processing_time,
