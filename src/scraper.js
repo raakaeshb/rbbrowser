@@ -98,6 +98,15 @@ async function fetchScrape(url, opts, formats) {
   let html;
   try { html = new TextDecoder(charset.toLowerCase()).decode(buf); } catch (_) { html = buf.toString('utf8'); }
   const finalUrl = r.url || url;
+  if (/json/.test(ct) || /^\s*[[{]/.test(html.slice(0, 50)) && !/<html/i.test(html.slice(0, 500))) {
+    let pretty = html;
+    try { pretty = JSON.stringify(JSON.parse(html), null, 1); } catch (_) {}
+    if (pretty !== html || /json/.test(ct)) {
+      const data = { markdown: pretty, metadata: { title: finalUrl, url: finalUrl, sourceURL: url, statusCode: r.status, contentType: ct, engine: 'fetch', json: true } };
+      data._linkTitles = {};
+      return { ok: r.ok, blocked: false, data };
+    }
+  }
   const blocked = CHALLENGE_HTML.test(html.slice(0, 200000)) || [401, 403, 429, 503].includes(r.status);
   const title = decodeEnt((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1]);
   const meta = (name) => decodeEnt((html.match(new RegExp(`<meta[^>]+(?:name|property)=["']${name}["'][^>]+content=["']([^"']*)`, 'i')) || [])[1]) || undefined;

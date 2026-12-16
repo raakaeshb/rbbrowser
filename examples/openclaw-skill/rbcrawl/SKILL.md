@@ -131,10 +131,12 @@ Register a page once; the server checks it on a schedule and alerts Rakesh (ntfy
 ```
 POST /v2/monitors {"name": "SEBI circulars", "url": "https://www.sebi.gov.in/...", "agent": "<you>",
                    "intervalMin": 60, "keywords": ["settlement", "margin"], "query": "circulars list"}
-POST /v2/monitors {"name": "INFY price", "url": "https://www.google.com/finance/quote/INFY:NSE", "agent": "<you>",
-                   "intervalMin": 30, "number": {"label": "INFY", "below": 1500}}
+POST /v2/monitors {"name": "INFY below 1100", "agent": "<you>", "intervalMin": 30,
+                   "url": "https://query1.finance.yahoo.com/v8/finance/chart/INFY.NS?range=1d&interval=1d",
+                   "number": {"label": "INFY", "path": "chart.result.0.meta.regularMarketPrice", "below": 1100}}
 ```
 - `keywords`: alert only when new lines mention them. `number`: alert when the value crosses `below`/`above` (or on any change if no threshold).
+  For prices use the Yahoo JSON feed with `path` (tested); `label` (first number after a word) or `pattern` (regex) work on normal pages.
 - `query`: watch only the part of the page about this. `ignore`: regex for noisy lines (times, view counts).
 - What changed: `GET /v2/monitors/changes?since=<ms>&agent=<you>`. Manage with `GET/PATCH/DELETE /v2/monitors/{id}`; `POST /v2/monitors/{id}/check` checks now.
 - Minimum interval is 15 minutes. Don't create duplicates: `GET /v2/monitors?agent=<you>` first. Use sources from the "Known sources" table.

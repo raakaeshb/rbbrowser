@@ -40,6 +40,13 @@ function diff(oldLines, newLines) {
 const toNum = (s) => { const v = parseFloat(String(s).replace(/[,\s₹$]/g, '')); return Number.isFinite(v) ? v : null; };
 function readNumber(text, rule) {
   const t = String(text || '');
+  if (rule.path) { // JSON pages: dot path like chart.result.0.meta.regularMarketPrice
+    try {
+      let v = JSON.parse(t);
+      for (const k of String(rule.path).split('.')) v = v == null ? undefined : v[k];
+      return toNum(v);
+    } catch (_) { return null; }
+  }
   if (rule.pattern) {
     try { const m = t.match(new RegExp(rule.pattern, 'i')); if (m) return toNum(m[1] ?? m[0]); } catch (_) {}
     return null;
@@ -83,7 +90,7 @@ function create(body) {
     engine: ['auto', 'fetch', 'browser'].includes(body.engine) ? body.engine : 'auto',
     ignore: body.ignore ? String(body.ignore).slice(0, 300) : null,     // regex for noisy lines (times, counters)
     keywords: Array.isArray(body.keywords) ? body.keywords.map(String).filter(Boolean).slice(0, 20) : [],
-    number: body.number && typeof body.number === 'object' ? { label: body.number.label || null, pattern: body.number.pattern || null, below: toNum(body.number.below), above: toNum(body.number.above) } : null,
+    number: body.number && typeof body.number === 'object' ? { label: body.number.label || null, path: body.number.path || null, pattern: body.number.pattern || null, below: toNum(body.number.below), above: toNum(body.number.above) } : null,
     notify: body.notify === false ? false : true,
     paused: false,
     createdAt: new Date().toISOString(), lastCheck: null, lastChange: null, lastError: null, failures: 0, checks: 0, changes: 0,
@@ -101,7 +108,7 @@ function update(id, body) {
   for (const k of ['name', 'query', 'engine', 'ignore', 'agent']) if (k in body) m[k] = body[k];
   if ('intervalMin' in body) m.intervalMin = Math.max(parseInt(body.intervalMin, 10) || 60, MIN_INTERVAL);
   if ('keywords' in body) m.keywords = Array.isArray(body.keywords) ? body.keywords.map(String) : [];
-  if ('number' in body) m.number = body.number ? { label: body.number.label || null, pattern: body.number.pattern || null, below: toNum(body.number.below), above: toNum(body.number.above) } : null;
+  if ('number' in body) m.number = body.number ? { label: body.number.label || null, path: body.number.path || null, pattern: body.number.pattern || null, below: toNum(body.number.below), above: toNum(body.number.above) } : null;
   if ('paused' in body) m.paused = !!body.paused;
   if ('notify' in body) m.notify = !!body.notify;
   save();
