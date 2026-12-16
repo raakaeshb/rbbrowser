@@ -1,25 +1,18 @@
 #!/bin/bash
-# Read-only inventory of OpenClaw skills, plugins, MCP servers and tools. Changes nothing.
-for p in /usr/local/bin /usr/bin /root/.npm-global/bin /root/.local/bin; do PATH="$p:$PATH"; done
-export PATH HOME=/root XDG_RUNTIME_DIR=/run/user/0
-set -a; . /root/.openclaw/gateway.systemd.env 2>/dev/null; set +a
-mask() { sed -E 's/(sk-[A-Za-z0-9]{2,6}-?)[A-Za-z0-9_-]{8,}/\1…/g; s/(fc-)[A-Za-z0-9]{6,}/\1…/g; s/(AIza)[A-Za-z0-9_-]{8,}/\1…/g; s/(Bearer )[A-Za-z0-9._-]{8,}/\1…/g'; }
-echo "== skills list"; timeout 60 openclaw skills list 2>&1 | grep -v DEP_PLUGIN | mask | head -120
-echo "== skill folders per workspace"
-for w in /root/.openclaw/workspace*; do [ -d "$w/skills" ] || continue; echo "-- $(basename $w)"; for s in "$w"/skills/*/; do [ -f "$s/SKILL.md" ] || continue; n=$(basename "$s"); d=$(grep -m1 -i '^description:' "$s/SKILL.md" | cut -c14-110); l=$([ -L "${s%/}" ] && echo " [symlink]"); m=$(stat -c %y "$s/SKILL.md" | cut -c1-10); echo "  $n$l ($m): ${d:-NO DESCRIPTION}"; done; done
-ls -d /root/.openclaw/skills/*/ 2>/dev/null | head -40
-echo "== plugins (enabled)"; python3 - <<'PY'
-import json
-c=json.load(open('/root/.openclaw/openclaw.json'))
-p=c.get('plugins',{}).get('entries',{})
-for k,v in p.items():
-    if isinstance(v,dict): print(' ',k,'enabled' if v.get('enabled',True) else 'off', [x for x in v.get('config',{}).keys()][:6] if isinstance(v.get('config'),dict) else '')
-print('mcp servers:', list(c.get('mcp',{}).get('servers',{}).keys()))
-print('tools:', json.dumps(c.get('tools',{}))[:600])
-fc=p.get('firecrawl',{}); print('firecrawl config:', {k:('***' if 'key' in k.lower() else v) for k,v in (fc.get('config') or {}).items()})
-PY
-echo "== mcporter"; [ -f /root/.openclaw/config/mcporter.json ] && python3 -c "import json;print(list(json.load(open('/root/.openclaw/config/mcporter.json')).get('mcpServers',{}).keys()))"
-echo "== skipped/invalid skills in log (last 24h)"; journalctl --user -u openclaw-gateway --since "-24h" --no-pager 2>/dev/null | grep -oE "Skipping (invalid|escaped) skill[^=]*=[^ ]*( root=[^ ]*)?( reason=[^ ]*)?( requested=[^ ]*)?|error=[^\"]*" | sort | uniq -c | sort -rn | head -30
-echo "== symlink targets (workspace-claude)"; ls -l /root/.openclaw/workspace-claude/skills/ 2>/dev/null | awk '/->/{print $9, $10, $11}' | head -30
-echo "== rbcrawl skill installed?"; find /root/.openclaw -maxdepth 4 -type d -name rbcrawl 2>/dev/null
+# Read-only recon for the skills upgrade. Changes nothing.
+W=/root/.openclaw/workspace; C=/root/.openclaw/workspace-claude
+echo "== integrity tree"; find /opt/krishna/integrity -maxdepth 3 | head -40
+ls -la /opt/krishna/integrity/main 2>/dev/null; find /opt/krishna -maxdepth 2 -name '*.json' -o -maxdepth 2 -name '*manifest*' -o -maxdepth 2 -name '*.sha*' 2>/dev/null | head
+echo "== trust-guard unit"; systemctl cat krishna-trust-guard.service 2>/dev/null | grep -E 'Exec|User|Description'
+G=$(systemctl cat krishna-trust-guard.service 2>/dev/null | grep -oP 'ExecStart=\S*\s*\K\S+' | head -1); [ -z "$G" ] && G=$(systemctl cat krishna-trust-guard.service 2>/dev/null | grep -oP 'ExecStart=\K\S+' | head -1)
+echo "guard script: $G"; [ -f "$G" ] && grep -nE 'integrity|skills|sha|hash|restore|alert|telegram|cp |rsync' "$G" | head -40
+echo "== integrity skills dir"; ls /opt/krishna/integrity/main/files/skills 2>/dev/null | head -60
+echo "== claude workspace: non-symlink dirs w/ symlinked SKILL.md"; for d in $C/skills/*/; do [ -L "${d%/}" ] && continue; f="$d/SKILL.md"; [ -L "$f" ] && echo "  $(basename $d): SKILL.md -> $(readlink $f)"; find "$d" -maxdepth 2 -type l -printf '    link %p -> %l\n' | head -3; done
+echo "== junk"; ls -la $C/skills | grep -vE '^d|^total' | cat -A | head
+echo "== sauda-khata head"; head -8 /root/.openclaw/workspace-chanakya/skills/sauda-khata/SKILL.md
+echo "== kabir/sahadev mentions"; grep -nEi 'kabir|sahadev' $W/skills/delegation-workflow/SKILL.md $W/skills/house-style/SKILL.md $C/skills/house-style/SKILL.md 2>/dev/null | head -30
+echo "== skills to update: frontmatter + size"
+for s in reach-browser order-online pdf-intake-ocr reach-watchers reach-intents deep-research token-cost-meter report-builder; do f=$W/skills/$s/SKILL.md; echo "-- $s $(wc -c <$f)B"; head -6 $f | cut -c1-200; grep -nE '^## ' $f | head -12; done
+echo "== who owns workspace skills"; stat -c '%U:%G %a %n' $W/skills $W/skills/reach-browser $C/skills /root/.openclaw/workspace-chanakya/skills
+echo "== backup script"; head -20 /root/.openclaw/bin/house-backup.sh
 echo "=== done"
