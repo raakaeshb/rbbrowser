@@ -1,23 +1,15 @@
 services:
   test:
-    image: mcr.microsoft.com/playwright:v1.49.0-noble
-    network_mode: "container:rbbrowser"
+    image: alpine:3.20
+    network_mode: none
     restart: "no"
-    environment:
-      KEY: ${KEY}
-      SCRIPT: |
-        // Diagnose token dashboard: usage report + recent gateway requests.
-        const B = 'http://127.0.0.1:3900/v1';
-        const H = { authorization: 'Bearer ' + process.env.KEY };
-        const g = async (p) => (await fetch(B + p, { headers: H })).json();
-        (async () => {
-          const u = await g('/llm/usage?days=3');
-          console.log('usage ->', JSON.stringify(u).slice(0, 1500));
-          const d = await g('/llm/debug');
-          console.log('debug count ->', d.length);
-          for (const x of d.slice(0, 8)) console.log('req ->', x.t, x.path, x.agent, 'model', x.body?.model);
-          const h = await (await fetch('http://127.0.0.1:3900/health')).json().catch(() => ({}));
-          console.log('health ->', JSON.stringify(h));
-          console.log('=== done');
-        })().catch((e) => { console.error('TEST FAILED', e); process.exit(1); });
-    command: ["sh", "-c", "printf '%s' \"$$SCRIPT\" > /tmp/t.js && node /tmp/t.js"]
+    volumes:
+      - /root/.openclaw:/oc:ro
+    command:
+      - sh
+      - -c
+      - |
+        for f in /oc/agents/*/agent/models.json; do echo "== $$f"; grep -o '"baseUrl": *"[^"]*"' "$$f"; stat -c 'modified %y' "$$f"; done
+        echo "== openclaw.json"; grep -n 'baseUrl\|"openrouter"' /oc/openclaw.json | head; stat -c 'modified %y' /oc/openclaw.json
+        ls -la --time-style=+%F_%T /oc | grep -i 'json\|bak' | head -20
+        echo "=== done"
