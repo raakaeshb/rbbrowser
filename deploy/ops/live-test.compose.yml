@@ -9,7 +9,8 @@ services:
       - sh
       - -c
       - |
-        for f in /oc/agents/*/agent/models.json; do echo "== $$f"; grep -o '"baseUrl": *"[^"]*"' "$$f"; stat -c 'modified %y' "$$f"; done
-        echo "== openclaw.json"; grep -n 'baseUrl\|"openrouter"' /oc/openclaw.json | head; stat -c 'modified %y' /oc/openclaw.json
-        ls -la --time-style=+%F_%T /oc | grep -i 'json\|bak' | head -20
+        echo "== providers"; grep -n '"providers"\|^      "[a-z0-9-]*": {' /oc/openclaw.json | head -30
+        echo "== lines 680-830 keys"; sed -n '680,830p' /oc/openclaw.json | grep -n 'baseUrl\|"api"\|"id": "[^"]*deepseek\|": {$' | head -40
+        echo "== primary models"; grep -n '"primary"\|"model":' /oc/openclaw.json | head -30
+        for d in /oc/agents/*/sessions; do f=$$(ls -t $$d/*.jsonl 2>/dev/null | head -1); [ -n "$$f" ] || continue; echo "== $$f"; stat -c 'modified %y' "$$f"; grep -o '"provider":"[^"]*"\|"model":"[^"]*"' "$$f" | tail -4 | sort | uniq -c; done
         echo "=== done"
