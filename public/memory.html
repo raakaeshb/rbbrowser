@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rbbrowser · memory</title>
+<style>
+  :root { --bg:#0f1115; --panel:#171a21; --line:#262a33; --text:#e6e8ec; --mute:#8b93a1; --acc:#5b9cff; --ok:#3fb950; --warn:#d29922; --err:#f85149; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--panel); position:sticky; top:0; z-index:2; }
+  header h1 { font-size:16px; margin:0; } header a { color:var(--acc); text-decoration:none; }
+  button, input, select, textarea { font:inherit; color:var(--text); background:#1f2430; border:1px solid var(--line); border-radius:6px; padding:7px 10px; }
+  button { cursor:pointer; } button.primary { background:var(--acc); border-color:var(--acc); color:#fff; } button.danger { color:var(--err); }
+  button.armed { background:var(--err); border-color:var(--err); color:#fff; }
+  main { padding:14px; max-width:900px; margin:0 auto; }
+  .bar { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px; } .bar input { flex:1; min-width:180px; }
+  .stat { color:var(--mute); font-size:12px; margin-bottom:12px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:11px 12px; margin-bottom:9px; }
+  .title { font-weight:600; } .meta { color:var(--mute); font-size:12px; margin-top:3px; }
+  .text { margin-top:6px; white-space:pre-wrap; word-break:break-word; font-size:13px; color:#cfd4dc; }
+  .score { color:var(--ok); font-size:12px; font-weight:600; }
+  .tag { display:inline-block; font-size:11px; border:1px solid var(--line); border-radius:10px; padding:0 7px; margin-right:4px; color:var(--mute); }
+  .priv { color:var(--warn); border-color:var(--warn); }
+  .row { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
+  details summary { cursor:pointer; color:var(--acc); }
+  form { display:grid; gap:8px; margin-top:10px; } textarea { min-height:110px; width:100%; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .hint { color:var(--mute); font-size:12px; } .empty { color:var(--mute); padding:24px; text-align:center; }
+  .toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:#1f2430; border:1px solid var(--line); padding:10px 16px; border-radius:8px; z-index:50; }
+  .full { position:fixed; inset:0; background:#0f1115f2; z-index:20; overflow:auto; padding:16px; }
+  .full .inner { max-width:800px; margin:0 auto; } .full .text { font-size:14px; }
+</style>
+</head>
+<body>
+<header><h1>Memory</h1><span style="flex:1"></span><a href="/">← Browser</a></header>
+<main>
+  <div class="bar">
+    <input id="q" placeholder="Search by meaning, e.g. what did we find about T+1 fails?" enterkeyhint="search">
+    <button class="primary" id="go">Search</button>
+  </div>
+  <div class="bar">
+    <select id="agent"><option value="">All agents</option></select>
+    <button id="recent">Show recent</button>
+  </div>
+  <div class="stat" id="stat"></div>
+  <details class="card" id="addBox"><summary>+ Add a note</summary>
+    <form id="addForm">
+      <input id="aTitle" placeholder="Title">
+      <textarea id="aText" placeholder="What should the agents remember?" required></textarea>
+      <div class="grid2"><input id="aTags" placeholder="Tags (comma separated)"><select id="aPriv"><option value="">Shared with all agents</option><option value="meera">Private to Meera</option></select></div>
+      <button class="primary">Save to memory</button>
+    </form>
+  </details>
+  <div id="list"><div class="empty">Loading…</div></div>
+</main>
+<div class="full" id="full" hidden><div class="inner"><div class="row" style="margin:0 0 10px"><button id="closeFull">← Back</button></div><div id="fullBody"></div></div></div>
+<script>
+let KEY = '';
+try { KEY = localStorage.getItem('rbb_key') || ''; } catch (_) {}
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
+const when = (iso) => iso ? new Date(iso).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+function toast(t) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), 3000); }
+let armed = { k: null, until: 0 };
+function confirmTap(k, b) { if (armed.k === k && Date.now() < armed.until) { armed = { k: null, until: 0 }; return true; } armed = { k, until: Date.now() + 5000 }; const o = b.textContent; b.textContent = 'Tap again to delete'; b.classList.add('armed'); setTimeout(() => { b.textContent = o; b.classList.remove('armed'); }, 5000); return false; }
+async function api(p, method = 'GET', body) {
+  const r = await fetch('/v2' + p, { method, headers: { authorization: 'Bearer ' + KEY, 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.success === false) throw new Error(j.error || r.statusText);
+  return j;
+}
+const tags = (m) => (m.space && m.space !== 'shared' ? `<span class="tag priv">private · ${esc(m.space.replace('agent:', ''))}</span>` : '') + (m.tags || []).map((t) => `<span class="tag">${esc(t)}</span>`).join('');
+const metaLine = (m) => [m.agent && `by ${esc(m.agent)}`, when(m.createdAt), m.source && `<span title="${esc(m.source)}">${esc(String(m.source).replace(/^https?:\/\//, '').slice(0, 50))}</span>`, m.chunks > 1 && `${m.chunks} parts`].filter(Boolean).join(' · ');
+function card(m, text, extra = '') {
+  return `<div class="card">${extra}<div class="title">${esc(m.title || 'Untitled')}</div><div class="meta">${metaLine(m)}</div><div class="meta">${tags(m)}</div>
+    <div class="text">${esc(text)}</div>
+    <div class="row"><button data-open="${m.id || m.docId}">Read all</button><button class="danger" data-del="${m.id || m.docId}">Delete</button></div></div>`;
+}
+function wire() {
+  document.querySelectorAll('[data-open]').forEach((b) => b.onclick = () => openFull(b.dataset.open));
+  document.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => {
+    if (!confirmTap('del' + b.dataset.del, b)) return;
+    try { await api('/memory/' + b.dataset.del, 'DELETE'); toast('Deleted'); b.closest('.card').remove(); status(); } catch (e) { toast(e.message); }
+  });
+}
+async function status() {
+  try { const s = await api('/memory/status'); $('#stat').textContent = s.enabled ? `${s.chunks} pieces stored · model ${s.model} (${s.embeddings})` : 'Memory is not enabled on the server.'; } catch (e) { $('#stat').textContent = e.message; }
+}
+async function recent() {
+  if (!KEY) { $('#list').innerHTML = '<div class="empty">Log in on the <a href="/">browser dashboard</a> first.</div>'; return; }
+  const a = $('#agent').value;
+  const { memories } = await api('/memory?all=1&limit=100' + (a ? '&agent=' + encodeURIComponent(a) : ''));
+  if (!$('#agent').options.length || $('#agent').options.length === 1) {
+    const agents = [...new Set(memories.map((m) => m.agent).filter(Boolean))].sort();
+    for (const g of agents) $('#agent').insertAdjacentHTML('beforeend', `<option>${esc(g)}</option>`);
+  }
+  $('#list').innerHTML = memories.length ? memories.map((m) => card(m, m.preview + (m.preview.length >= 160 ? '…' : ''))).join('')
+    : '<div class="empty">Nothing saved yet. Once the agents follow the memory rule, their notes appear here.</div>';
+  wire();
+}
+async function search() {
+  const q = $('#q').value.trim();
+  if (!q) return recent();
+  $('#list').innerHTML = '<div class="empty">Searching…</div>';
+  try {
+    const a = $('#agent').value;
+    const { results } = await api('/memory/search', 'POST', { query: q, limit: 10, all: true, ...(a ? { agent: a } : {}) });
+    $('#list').innerHTML = results.length ? results.map((r) => card({ ...r, id: r.docId }, r.text, `<div class="score">match ${Math.round(r.score * 100)}% · part ${r.chunk}</div>`)).join('')
+      : '<div class="empty">No close matches. Try other words.</div>';
+    wire();
+  } catch (e) { $('#list').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+async function openFull(id) {
+  try {
+    const { memory: m } = await api('/memory/' + id);
+    $('#fullBody').innerHTML = `<div class="title" style="font-size:17px">${esc(m.title || 'Untitled')}</div><div class="meta">${metaLine(m)}</div><div class="meta">${tags(m)}</div><div class="text">${esc(m.text)}</div>`;
+    $('#full').hidden = false; window.scrollTo(0, 0);
+  } catch (e) { toast(e.message); }
+}
+$('#closeFull').onclick = () => { $('#full').hidden = true; };
+$('#go').onclick = search;
+$('#q').onkeydown = (e) => { if (e.key === 'Enter') search(); };
+$('#recent').onclick = () => { $('#q').value = ''; recent(); };
+$('#agent').onchange = () => ($('#q').value.trim() ? search() : recent());
+$('#addForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const priv = $('#aPriv').value;
+  try {
+    const r = await api('/memory', 'POST', { text: $('#aText').value, title: $('#aTitle').value || undefined, tags: $('#aTags').value.split(',').map((x) => x.trim()).filter(Boolean),
+      agent: priv || 'rakesh', ...(priv ? { private: true } : {}) });
+    toast(r.duplicate ? 'Already in memory' : 'Saved'); $('#addForm').reset(); $('#addBox').open = false; recent(); status();
+  } catch (err) { toast(err.message); }
+};
+status(); recent();
+</script>
+</body>
+</html>

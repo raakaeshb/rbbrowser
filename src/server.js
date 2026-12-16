@@ -212,7 +212,7 @@ fc.post('/memory', fcWrap(async (req, res) => {
 }));
 fc.post('/memory/search', fcWrap(async (req, res) => res.json({ success: true, results: await memory.search(req.body || {}) })));
 fc.get('/memory/status', fcWrap(async (_req, res) => res.json({ success: true, ...(await memory.status()) })));
-fc.get('/memory', fcWrap(async (req, res) => res.json({ success: true, memories: await memory.list({ agent: req.query.agent, spaces: req.query.space ? [req.query.space] : undefined, tags: req.query.tag ? [req.query.tag] : undefined, limit: req.query.limit }) })));
+fc.get('/memory', fcWrap(async (req, res) => res.json({ success: true, memories: await memory.list({ agent: req.query.agent, spaces: req.query.space ? [req.query.space] : undefined, tags: req.query.tag ? [req.query.tag] : undefined, limit: req.query.limit, all: req.query.all === '1' }) })));
 fc.get('/memory/:id', fcWrap(async (req, res) => { const m = await memory.get(req.params.id); m ? res.json({ success: true, memory: m }) : res.status(404).json({ success: false, error: 'memory not found' }); }));
 fc.delete('/memory/:id', fcWrap(async (req, res) => res.json({ success: await memory.remove(req.params.id) })));
 

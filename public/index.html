@@ -8,7 +8,7 @@
   :root { --bg:#0f1115; --panel:#171a21; --line:#262a33; --text:#e6e8ec; --mute:#8b93a1; --acc:#5b9cff; --ok:#3fb950; --warn:#d29922; --err:#f85149; }
   * { box-sizing:border-box; }
   body { margin:0; font:14px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--text); }
-  header { display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--panel); position:sticky; top:0; z-index:5; }
+  header { display:flex; flex-wrap:wrap; align-items:center; gap:10px 12px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--panel); position:sticky; top:0; z-index:5; }
   header h1 { font-size:16px; margin:0; letter-spacing:.3px; }
   header .stat { color:var(--mute); font-size:12px; margin-left:auto; }
   button, select, input { font:inherit; color:var(--text); background:#1f2430; border:1px solid var(--line); border-radius:6px; padding:6px 10px; }
@@ -73,6 +73,7 @@
   <button class="primary" id="newBtn">+ New session</button>
   <a href="/monitors.html" style="color:var(--acc);text-decoration:none;margin-left:auto">Monitors</a>
   <a href="/usage.html" style="color:var(--acc);text-decoration:none">Tokens</a>
+  <a href="/memory.html" style="color:var(--acc);text-decoration:none">Memory</a>
   <span class="stat" id="stat" style="margin-left:0"></span>
   <button id="logoutBtn" title="Forget API key">Log out</button>
 </header>

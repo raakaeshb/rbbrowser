@@ -13,6 +13,8 @@ const M = {
   queryPrefix: process.env.EMBED_QUERY_PREFIX ?? 'search_query: ',
   chunkChars: parseInt(process.env.MEMORY_CHUNK_CHARS || '1000', 10),
   maxChars: parseInt(process.env.MEMORY_MAX_CHARS || '400000', 10),
+  // Below this similarity a hit is noise (nomic-embed-text: related 0.6-0.8, unrelated 0.4-0.5)
+  minScore: parseFloat(process.env.MEMORY_MIN_SCORE || '0.5'),
 };
 const httpErr = (status, msg) => Object.assign(new Error(msg), { status });
 M.collection = process.env.MEMORY_COLLECTION || `rb_memory_${M.dims}`;
@@ -109,22 +111,23 @@ async function add({ text, title, agent, private: priv, tags, source }) {
   return { id: docId, chunks: pieces.length, space, chars: text.length };
 }
 
-function filterFor({ agent, spaces, tags }) {
+function filterFor({ agent, spaces, tags, all }) {
+  if (all) { const must = []; if (Array.isArray(tags) && tags.length) must.push({ key: 'tags', match: { any: tags.map((t) => String(t).toLowerCase()) } }); if (agent) must.push({ key: 'agent', match: { value: String(agent).toLowerCase() } }); return { must }; }
   const sp = Array.isArray(spaces) && spaces.length ? spaces : ['shared', ...(agent ? [`agent:${String(agent).toLowerCase()}`] : [])];
   const must = [{ key: 'space', match: { any: sp } }];
   if (Array.isArray(tags) && tags.length) must.push({ key: 'tags', match: { any: tags.map((t) => String(t).toLowerCase()) } });
   return { must };
 }
 
-async function search({ query, limit = 5, agent, spaces, tags, minScore }) {
+async function search({ query, limit = 5, agent, spaces, tags, minScore, all }) {
   if (!ready()) throw httpErr(501, 'memory not configured');
   if (!String(query || '').trim()) throw httpErr(400, 'query is required');
   await ensure();
   const [vector] = await embed([query], true);
   const lim = Math.min(Math.max(parseInt(limit, 10) || 5, 1), 25);
   const res = await q('POST', `/collections/${M.collection}/points/search`, {
-    vector, limit: lim * 3, with_payload: true, filter: filterFor({ agent, spaces, tags }),
-    ...(minScore ? { score_threshold: +minScore } : { score_threshold: 0.35 }),
+    vector, limit: lim * 3, with_payload: true, filter: filterFor({ agent, spaces, tags, all }),
+    score_threshold: minScore !== undefined && minScore !== null ? +minScore : M.minScore,
   });
   // at most 2 chunks per document, so one long document can't crowd out everything else
   const perDoc = {};
@@ -138,10 +141,10 @@ async function search({ query, limit = 5, agent, spaces, tags, minScore }) {
   return results;
 }
 
-async function list({ agent, spaces, tags, limit = 50 }) {
+async function list({ agent, spaces, tags, limit = 50, all }) {
   if (!ready()) throw httpErr(501, 'memory not configured');
   await ensure();
-  const f = filterFor({ agent, spaces, tags });
+  const f = filterFor({ agent, spaces, tags, all });
   f.must.push({ key: 'chunk', match: { value: 0 } });
   const r = await q('POST', `/collections/${M.collection}/points/scroll`, { filter: f, limit: Math.min(parseInt(limit, 10) || 50, 500), with_payload: true, with_vector: false });
   return (r.points || []).map((p) => ({ id: p.payload.docId, title: p.payload.title, preview: p.payload.text.slice(0, 160), chunks: p.payload.chunks, agent: p.payload.agent, space: p.payload.space, tags: p.payload.tags, source: p.payload.source, createdAt: p.payload.createdAt }))
