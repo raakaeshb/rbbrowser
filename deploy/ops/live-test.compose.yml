@@ -1,18 +1,15 @@
 services:
   test:
-    image: alpine:3.20
-    network_mode: none
+    image: mcr.microsoft.com/playwright:v1.49.0-noble
+    network_mode: "container:rbbrowser"
     restart: "no"
-    volumes:
-      - /root:/r:ro
-      - /tmp:/t:ro
-    command:
-      - sh
-      - -c
-      - |
-        echo "== files mentioning 3900 or llm/openclaw"; grep -rIl --exclude-dir=node_modules --exclude-dir=sessions --exclude-dir=workspace --exclude-dir=.git -e '3900/llm' /r/.openclaw /r/.config 2>/dev/null | head -20
-        grep -rIho --exclude-dir=node_modules --exclude-dir=sessions --exclude-dir=workspace -e '[A-Z_]*=*[^ "]*3900/llm/[a-z]*' /r/.openclaw /r/.config 2>/dev/null | sort | uniq -c | head
-        echo "== OPENROUTER env"; grep -rIh --exclude-dir=node_modules --exclude-dir=workspace -o 'OPENROUTER_[A-Z_]*=[^ "]\{0,0\}' /r/.openclaw/.env /r/.config/systemd 2>/dev/null | sort -u
-        echo "== gateway logs"; ls -t /t/openclaw/ 2>/dev/null | head -3
-        L=$$(ls -t /t/openclaw/*.log 2>/dev/null | head -1); [ -n "$$L" ] && { echo "$$L"; grep -o '"time":"[^"]*"\|openrouter[^"]\{0,80\}\|deepseek[^"]\{0,40\}\|ECONNREFUSED[^"]\{0,60\}\|3900[^"]\{0,60\}' "$$L" | tail -25; }
-        echo "=== done"
+    environment:
+      KEY: ${KEY}
+      SCRIPT: |
+        const B='http://127.0.0.1:3900/v1';const H={authorization:'Bearer '+process.env.KEY};
+        const g=async(p)=>(await fetch(B+p,{headers:H})).json();
+        (async()=>{const d=await g('/llm/debug');console.log('debug count ->',d.length);
+        for(const x of d.slice(0,8))console.log('req ->',x.t,x.path,x.agent,'model',x.body&&x.body.model,'hdrs',JSON.stringify(x.headers).slice(0,300));
+        const u=await g('/llm/usage?days=1');console.log('today ->',JSON.stringify(u.today),'calls',JSON.stringify(Object.fromEntries(Object.entries(u.byAgent).map(([k,v])=>[k,v.calls]))));
+        const r=(u.recent||[]).slice(-3).map(x=>new Date(x.t).toISOString()+' '+x.agent+' '+x.status);console.log('recent ->',r.join(' | '));console.log('=== done')})().catch(e=>{console.error('TEST FAILED',e);process.exit(1)});
+    command: ["sh", "-c", "printf '%s' \"$$SCRIPT\" > /tmp/t.js && node /tmp/t.js"]
