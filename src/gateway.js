@@ -103,10 +103,39 @@ function openaiError(res, status, message, type = 'rbgate_error') {
   res.status(status).json({ error: { message, type, code: status } });
 }
 
+// ---------- which agent is calling? ----------
+// Path /llm/<agent>/v1 or header x-rbgate-agent win. With one shared address (/llm/openclaw/v1) we look at what the
+// client sends (session ids, user, metadata, headers) for an agent name. Known names come from LLM_AGENT_NAMES.
+const KNOWN = (process.env.LLM_AGENT_NAMES || 'main,meera,chanakya,valmiki,krishna,claude,gemini,sahadev,kabir').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+const GENERIC = new Set(['openclaw', 'default', 'shared', 'unknown', 'agent']);
+function detectAgent(req, body) {
+  const hdr = req.headers['x-rbgate-agent'];
+  if (hdr) return String(hdr);
+  const p = String(req.params.agent || '').toLowerCase();
+  if (p && !GENERIC.has(p)) return p;
+  const hay = [
+    body?.user, body?.session_id, body?.prompt_cache_key, body?.metadata && JSON.stringify(body.metadata),
+    req.headers['x-openclaw-agent'], req.headers['x-openclaw-session'], req.headers['x-session-id'], req.headers['x-title'],
+  ].filter(Boolean).map((x) => String(x).toLowerCase()).join(' | ');
+  const m = hay.match(/agent[:/_=\s-]+([a-z0-9_-]{2,40})/);
+  if (m && !GENERIC.has(m[1])) return m[1];
+  for (const k of KNOWN) if (new RegExp(`(^|[^a-z0-9])${k}([^a-z0-9]|$)`).test(hay)) return k;
+  return p || 'unknown';
+}
+// Last requests' metadata (no message content, no keys) to see what a client sends: GET /v1/llm/debug
+const debugLog = [];
+function remember(req, body, agent) {
+  const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !/authorization|cookie|api-key/i.test(k)));
+  const top = body && typeof body === 'object' ? Object.fromEntries(Object.entries(body).filter(([k]) => !['messages', 'input', 'tools', 'prompt', 'system'].includes(k)).map(([k, v]) => [k, typeof v === 'string' ? v.slice(0, 200) : v])) : null;
+  debugLog.unshift({ t: new Date().toISOString(), path: req.originalUrl, agent, headers, body: top, messages: Array.isArray(body?.messages) ? body.messages.length : null });
+  debugLog.length = Math.min(debugLog.length, 20);
+}
+
 // ---------- proxy ----------
 const router = express.Router();
 router.all('/:agent/v1/*', async (req, res) => {
-  const agent = String(req.headers['x-rbgate-agent'] || req.params.agent || 'unknown').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 40) || 'unknown';
+  const agent = String(detectAgent(req, req.body)).toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 40) || 'unknown';
+  remember(req, req.body, agent);
   const sub = req.params[0];
   const auth = req.headers.authorization;
   if (!auth) return openaiError(res, 401, 'missing Authorization header (send your OpenRouter key as Bearer)');
@@ -243,4 +272,4 @@ function report(days = 7) {
   };
 }
 
-module.exports = { router, report, settings: () => ({ upstream: G.upstream, budgets: G.budgets, totalBudget: G.totalBudget, stickyCache: G.stickyCache, autoCacheAnthropic: G.autoCacheAnthropic, dedupeTtlSec: G.dedupeTtlSec }) };
+module.exports = { router, report, debug: () => debugLog, settings: () => ({ upstream: G.upstream, budgets: G.budgets, totalBudget: G.totalBudget, stickyCache: G.stickyCache, autoCacheAnthropic: G.autoCacheAnthropic, dedupeTtlSec: G.dedupeTtlSec }) };

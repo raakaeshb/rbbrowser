@@ -153,6 +153,7 @@ api.delete('/contexts/:id', wrap(async (req, res) => {
 
 api.get('/llm/usage', (req, res) => res.json(gateway.report(parseInt(req.query.days || '7', 10))));
 api.get('/llm/settings', (_req, res) => res.json(gateway.settings()));
+api.get('/llm/debug', (_req, res) => res.json(gateway.debug()));
 const cookiejar = require('./cookiejar');
 api.get('/cookiejar', (_req, res) => res.json(cookiejar.summary()));
 api.delete('/cookiejar', (req, res) => res.json({ removed: cookiejar.clear(req.query.site) }));
