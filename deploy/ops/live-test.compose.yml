@@ -4,13 +4,15 @@ services:
     network_mode: none
     restart: "no"
     volumes:
-      - /root/.openclaw:/oc:ro
+      - /root:/r:ro
+      - /tmp:/t:ro
     command:
       - sh
       - -c
       - |
-        echo "== providers"; grep -n '"providers"\|^      "[a-z0-9-]*": {' /oc/openclaw.json | head -30
-        echo "== lines 680-830 keys"; sed -n '680,830p' /oc/openclaw.json | grep -n 'baseUrl\|"api"\|"id": "[^"]*deepseek\|": {$' | head -40
-        echo "== primary models"; grep -n '"primary"\|"model":' /oc/openclaw.json | head -30
-        for d in /oc/agents/*/sessions; do f=$$(ls -t $$d/*.jsonl 2>/dev/null | head -1); [ -n "$$f" ] || continue; echo "== $$f"; stat -c 'modified %y' "$$f"; grep -o '"provider":"[^"]*"\|"model":"[^"]*"' "$$f" | tail -4 | sort | uniq -c; done
+        echo "== files mentioning 3900 or llm/openclaw"; grep -rIl --exclude-dir=node_modules --exclude-dir=sessions --exclude-dir=workspace --exclude-dir=.git -e '3900/llm' /r/.openclaw /r/.config 2>/dev/null | head -20
+        grep -rIho --exclude-dir=node_modules --exclude-dir=sessions --exclude-dir=workspace -e '[A-Z_]*=*[^ "]*3900/llm/[a-z]*' /r/.openclaw /r/.config 2>/dev/null | sort | uniq -c | head
+        echo "== OPENROUTER env"; grep -rIh --exclude-dir=node_modules --exclude-dir=workspace -o 'OPENROUTER_[A-Z_]*=[^ "]\{0,0\}' /r/.openclaw/.env /r/.config/systemd 2>/dev/null | sort -u
+        echo "== gateway logs"; ls -t /t/openclaw/ 2>/dev/null | head -3
+        L=$$(ls -t /t/openclaw/*.log 2>/dev/null | head -1); [ -n "$$L" ] && { echo "$$L"; grep -o '"time":"[^"]*"\|openrouter[^"]\{0,80\}\|deepseek[^"]\{0,40\}\|ECONNREFUSED[^"]\{0,60\}\|3900[^"]\{0,60\}' "$$L" | tail -25; }
         echo "=== done"
