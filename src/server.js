@@ -45,6 +45,9 @@ app.use('/', express.static(path.join(__dirname, '..', 'public'), {
 }));
 app.get('/health', (_req, res) => res.json({ ok: true, running: mgr.runningCount(), max: config.maxSessions }));
 
+// ---------- MCP server (agents' native tools) ----------
+require('./mcp').mount(app, validKey, keyFrom);
+
 // ---------- token gateway (OpenRouter proxy) ----------
 const gateway = require('./gateway');
 app.use('/llm', gateway.router);

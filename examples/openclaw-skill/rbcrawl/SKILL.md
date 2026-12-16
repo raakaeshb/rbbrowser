@@ -5,6 +5,10 @@ description: Watch web pages for changes, remember and search notes by meaning, 
 
 # rbcrawl: web pages → clean data
 
+> **If your tool list has `rbbrowser` tools (browser_open, web_scrape, memory_search, …), use those directly.** They do everything
+> below without code. Always pass `agent: "<your name>"`. Page maps number every button/field: `browser_click(ref=12)`.
+> The HTTP API below is the fallback for scripts.
+
 Our own Firecrawl-compatible service runs on the server. It loads pages in real Chrome (JavaScript works),
 strips menus/ads/footers, and returns clean markdown.
 
