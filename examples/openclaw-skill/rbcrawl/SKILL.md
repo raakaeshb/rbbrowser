@@ -5,14 +5,16 @@ description: Watch web pages for changes, remember and search notes by meaning, 
 
 # rbcrawl: web pages → clean data
 
-> **If your tool list has `rbbrowser` tools (browser_open, web_scrape, memory_search, …), use those directly.** They do everything
-> below without code. Always pass `agent: "<your name>"`. Page maps number every button/field: `browser_click(ref=12)`.
-> The HTTP API below is the fallback for scripts.
+> **Use the `rbbrowser__*` tools** (`rbbrowser__web_search`, `rbbrowser__web_scrape`, `rbbrowser__browser_open`, `rbbrowser__memory_search`,
+> `rbbrowser__memory_save`, `rbbrowser__doc_parse`, `rbbrowser__monitor_add`, `rbbrowser__report_render`, `rbbrowser__token_usage`, …).
+> They do everything below without code, address or key. Always pass `agent: "<your name>"`. Page maps number every button/field:
+> `rbbrowser__browser_click(ref=12)`. The HTTP API below is only for scripts, at `http://172.16.0.3:3900`; that address can change when
+> rbbrowser restarts. Never write the API key into a file, note or memory.
 
 Our own Firecrawl-compatible service runs on the server. It loads pages in real Chrome (JavaScript works),
 strips menus/ads/footers, and returns clean markdown.
 
-- Base URL: `$RBB_URL` (default `http://172.16.0.4:3900`; from the server itself `http://127.0.0.1:3900`)
+- Base URL: `$RBB_URL` (default `http://172.16.0.3:3900`; from the server itself `http://127.0.0.1:3900`)
 - Auth header: `Authorization: Bearer $RBB_API_KEY`
 - Python: `pip install firecrawl-py`, then `Firecrawl(api_key=KEY, api_url=RBB_URL)`. The official SDK works unchanged.
 
@@ -49,7 +51,7 @@ Every character you fetch goes into your context and costs tokens on every later
 ```python
 import os
 from firecrawl import Firecrawl
-fc = Firecrawl(api_key=os.environ["RBB_API_KEY"], api_url=os.environ.get("RBB_URL", "http://172.16.0.4:3900"))
+fc = Firecrawl(api_key=os.environ["RBB_API_KEY"], api_url=os.environ.get("RBB_URL", "http://172.16.0.3:3900"))
 
 results = fc.search("T+1 settlement India", limit=5).web       # [{url, title, description}]
 page = fc.scrape("https://example.com/article", formats=["markdown"])
@@ -65,7 +67,7 @@ for d in job.data: print(d.metadata.url, len(d.markdown))
 ```python
 import base64, requests, os
 H = {"Authorization": "Bearer " + os.environ["RBB_API_KEY"]}
-URL = os.environ.get("RBB_URL", "http://172.16.0.4:3900")
+URL = os.environ.get("RBB_URL", "http://172.16.0.3:3900")
 doc = requests.post(f"{URL}/v2/parse", headers=H, json={"url": "https://example.com/annual-report.pdf"}, timeout=1000).json()
 with open("statement.pdf", "rb") as f:
     doc = requests.post(f"{URL}/v2/parse", headers=H, timeout=1000,

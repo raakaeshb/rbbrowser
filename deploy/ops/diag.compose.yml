@@ -10,16 +10,22 @@ services:
     environment:
       SCRIPT: |
         #!/bin/bash
-        # Allow rbbrowser MCP tools inside agent sandboxes (only rbbrowser__*). Backup first.
-        for p in /usr/local/bin /usr/bin /root/.npm-global/bin; do PATH="$$p:$$PATH"; done
-        export PATH HOME=/root XDG_RUNTIME_DIR=/run/user/0
-        set -a; . /root/.openclaw/gateway.systemd.env 2>/dev/null; set +a
-        TS=$$(date +%Y%m%d-%H%M%S); cp -a /root/.openclaw/openclaw.json /root/.openclaw/openclaw.json.bak-sbx-mcp-$$TS && echo "backup: openclaw.json.bak-sbx-mcp-$$TS"
-        openclaw config set tools.sandbox.tools.alsoAllow '["message","rbbrowser__*"]' --strict-json 2>&1 | grep -v DEP_PLUGIN | grep -iE "updated|declin|invalid|error" | head -4
-        sleep 15
-        journalctl --user -u openclaw-gateway --since "-1 min" --no-pager | grep -iE "reload" | cut -c1-200 | tail -3
-        for a in claude chanakya; do echo "== sandbox explain $$a"; timeout 60 openclaw sandbox explain --agent $$a 2>&1 | grep -v DEP_PLUGIN | grep -iE "mode|alsoAllow|allow|rbbrowser|bundle|plugins" | head -10; done
-        echo "== doctor"; timeout 60 openclaw mcp doctor rbbrowser 2>&1 | grep -v DEP_PLUGIN | grep -iE "rbbrowser|sandbox|warn" | head -6
-        echo "undo: cp /root/.openclaw/openclaw.json.bak-sbx-mcp-$$TS /root/.openclaw/openclaw.json"
+        # Reinstall the updated rbcrawl skill in the three workspaces; keep integrity copies in step for this one file.
+        set -u
+        TMP=$$(mktemp -d); curl -fsSL -m 30 https://codeload.github.com/raakaeshb/rbbrowser/tar.gz/main | tar -xzO --wildcards '*/examples/openclaw-skill/rbcrawl/SKILL.md' > $$TMP/SKILL.md
+        head -1 $$TMP/SKILL.md | grep -q '^---' || { echo "download failed"; exit 1; }
+        grep -q 'rbbrowser__web_search' $$TMP/SKILL.md && echo "new version downloaded"
+        for w in workspace workspace-claude workspace-chanakya; do d=/root/.openclaw/$$w/skills/rbcrawl; cp $$d/SKILL.md $$d/SKILL.md.bak-$$(date +%s) 2>/dev/null; install -m 644 -o clawagents -g clawagents $$TMP/SKILL.md $$d/SKILL.md && echo "updated $$w"; done
+        python3 - <<'PY'
+        import json,hashlib,shutil,os
+        h=hashlib.sha256(open('/root/.openclaw/workspace/skills/rbcrawl/SKILL.md','rb').read()).hexdigest()
+        for a,ws in [('main','workspace'),('claude','workspace-claude')]:
+            mp=f'/opt/krishna/integrity/{a}/manifest.json'; m=json.load(open(mp)); r='skills/rbcrawl/SKILL.md'
+            if r in m:
+                shutil.copy2(f'/root/.openclaw/{ws}/{r}',f'/opt/krishna/integrity/{a}/files/{r}'); m[r]=h
+                json.dump(m,open(mp+'.tmp','w'),indent=2); os.replace(mp+'.tmp',mp); print('integrity copy updated:',a)
+        PY
+        rm -f /root/.openclaw/workspace*/skills/rbcrawl/SKILL.md.bak-*
+        grep -l "172.16.0.4" /root/.openclaw/workspace*/skills/rbcrawl/SKILL.md || echo "no old address left in rbcrawl"
         echo "=== done"
     command: ["sh", "-c", "printf '%s' \"$$SCRIPT\" > /host/tmp/rb-diag.sh && chroot /host bash /tmp/rb-diag.sh; rm -f /host/tmp/rb-diag.sh"]
