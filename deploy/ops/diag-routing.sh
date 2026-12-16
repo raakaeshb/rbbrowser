@@ -1,9 +1,20 @@
 #!/bin/bash
-# Test whether agent sandboxes can reach the host on the bridge gateway (temporary listener, removed after).
-export PATH=/usr/local/bin:/usr/bin:/bin
-GW=$(docker network inspect bridge --format '{{range .IPAM.Config}}{{.Gateway}}{{end}}'); echo "bridge gateway: $GW"; ip -4 addr show docker0 | grep inet
-python3 -m http.server --bind "$GW" 39999 >/dev/null 2>&1 & P=$!; sleep 2
-for c in $(docker ps --format '{{.Names}}' | grep -i sbx | head -2); do docker exec $c sh -c "curl -s -m 4 -o /dev/null -w '%{http_code}' http://$GW:39999/" ; echo " <- $c to host $GW"; done
-kill $P
-echo "== files mentioning 172.16.0.4"; grep -rIl --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=sessions "172.16.0.4" /root/.openclaw/workspace* /root/.openclaw/agents 2>/dev/null | grep -v '/memory/20' | head -40
+# Read-only: why rbbrowser MCP tools are not visible to agents.
+export HOME=/root XDG_RUNTIME_DIR=/run/user/0 PATH=/usr/local/bin:/usr/bin:/bin
+set -a; . /root/.openclaw/gateway.systemd.env 2>/dev/null; set +a
+python3 - <<'PY'
+import json,re
+c=json.load(open('/root/.openclaw/openclaw.json'))
+t=c.get('tools',{})
+print('tools.sandbox:',json.dumps(t.get('sandbox'))[:1500])
+aa=t.get('alsoAllow',[]); print('alsoAllow count',len(aa)); print('alsoAllow non-feishu:',[x for x in aa if not x.startswith('feishu')][:40])
+for k,v in c.get('mcp',{}).items():
+    if k!='servers': print('mcp.'+k,':',json.dumps(v)[:300])
+for n,s in c.get('mcp',{}).get('servers',{}).items():
+    print('server',n,{k:(v if k!='headers' else '…') for k,v in s.items() if k not in('env',)})
+for a in c.get('agents',{}).get('list',[]):
+    print('agent',a.get('id'),'tools:',json.dumps(a.get('tools',{}))[:400])
+PY
+echo "== MCP tool names seen in journal"; journalctl --user -u openclaw-gateway --since "-2d" --no-pager 2>/dev/null | grep -oE "(swiggy_food|swiggy_im|finmodel|rbbrowser)__[a-z_]+" | sort | uniq -c | head
+echo "== openclaw mcp help"; timeout 30 openclaw mcp --help 2>&1 | grep -v DEP_PLUGIN | head -30
 echo "=== done"
