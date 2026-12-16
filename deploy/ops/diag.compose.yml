@@ -10,23 +10,16 @@ services:
     environment:
       SCRIPT: |
         #!/bin/bash
-        # Read-only: why rbbrowser MCP tools are not visible to agents.
-        export HOME=/root XDG_RUNTIME_DIR=/run/user/0 PATH=/usr/local/bin:/usr/bin:/bin
+        # Allow rbbrowser MCP tools inside agent sandboxes (only rbbrowser__*). Backup first.
+        for p in /usr/local/bin /usr/bin /root/.npm-global/bin; do PATH="$$p:$$PATH"; done
+        export PATH HOME=/root XDG_RUNTIME_DIR=/run/user/0
         set -a; . /root/.openclaw/gateway.systemd.env 2>/dev/null; set +a
-        python3 - <<'PY'
-        import json,re
-        c=json.load(open('/root/.openclaw/openclaw.json'))
-        t=c.get('tools',{})
-        print('tools.sandbox:',json.dumps(t.get('sandbox'))[:1500])
-        aa=t.get('alsoAllow',[]); print('alsoAllow count',len(aa)); print('alsoAllow non-feishu:',[x for x in aa if not x.startswith('feishu')][:40])
-        for k,v in c.get('mcp',{}).items():
-            if k!='servers': print('mcp.'+k,':',json.dumps(v)[:300])
-        for n,s in c.get('mcp',{}).get('servers',{}).items():
-            print('server',n,{k:(v if k!='headers' else '…') for k,v in s.items() if k not in('env',)})
-        for a in c.get('agents',{}).get('list',[]):
-            print('agent',a.get('id'),'tools:',json.dumps(a.get('tools',{}))[:400])
-        PY
-        echo "== MCP tool names seen in journal"; journalctl --user -u openclaw-gateway --since "-2d" --no-pager 2>/dev/null | grep -oE "(swiggy_food|swiggy_im|finmodel|rbbrowser)__[a-z_]+" | sort | uniq -c | head
-        echo "== openclaw mcp help"; timeout 30 openclaw mcp --help 2>&1 | grep -v DEP_PLUGIN | head -30
+        TS=$$(date +%Y%m%d-%H%M%S); cp -a /root/.openclaw/openclaw.json /root/.openclaw/openclaw.json.bak-sbx-mcp-$$TS && echo "backup: openclaw.json.bak-sbx-mcp-$$TS"
+        openclaw config set tools.sandbox.tools.alsoAllow '["message","rbbrowser__*"]' --strict-json 2>&1 | grep -v DEP_PLUGIN | grep -iE "updated|declin|invalid|error" | head -4
+        sleep 15
+        journalctl --user -u openclaw-gateway --since "-1 min" --no-pager | grep -iE "reload" | cut -c1-200 | tail -3
+        for a in claude chanakya; do echo "== sandbox explain $$a"; timeout 60 openclaw sandbox explain --agent $$a 2>&1 | grep -v DEP_PLUGIN | grep -iE "mode|alsoAllow|allow|rbbrowser|bundle|plugins" | head -10; done
+        echo "== doctor"; timeout 60 openclaw mcp doctor rbbrowser 2>&1 | grep -v DEP_PLUGIN | grep -iE "rbbrowser|sandbox|warn" | head -6
+        echo "undo: cp /root/.openclaw/openclaw.json.bak-sbx-mcp-$$TS /root/.openclaw/openclaw.json"
         echo "=== done"
     command: ["sh", "-c", "printf '%s' \"$$SCRIPT\" > /host/tmp/rb-diag.sh && chroot /host bash /tmp/rb-diag.sh; rm -f /host/tmp/rb-diag.sh"]
