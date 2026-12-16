@@ -6,10 +6,10 @@ services:
     environment:
       KEY: ${KEY}
       SCRIPT: |
-        const B='http://127.0.0.1:3900/v1';const H={authorization:'Bearer '+process.env.KEY};
-        const g=async(p)=>(await fetch(B+p,{headers:H})).json();
-        (async()=>{const d=await g('/llm/debug');console.log('debug count ->',d.length);
-        for(const x of d.slice(0,8))console.log('req ->',x.t,x.path,x.agent,'model',x.body&&x.body.model,'hdrs',JSON.stringify(x.headers).slice(0,300));
-        const u=await g('/llm/usage?days=1');console.log('today ->',JSON.stringify(u.today),'calls',JSON.stringify(Object.fromEntries(Object.entries(u.byAgent).map(([k,v])=>[k,v.calls]))));
-        const r=(u.recent||[]).slice(-3).map(x=>new Date(x.t).toISOString()+' '+x.agent+' '+x.status);console.log('recent ->',r.join(' | '));console.log('=== done')})().catch(e=>{console.error('TEST FAILED',e);process.exit(1)});
+        const H={authorization:'Bearer '+process.env.KEY};
+        (async()=>{const r=await (await fetch('http://127.0.0.1:3900/v2/memory?all=1&limit=500',{headers:H})).json();
+        const m=r.memories||[];const by={};for(const x of m){const k=(x.agent||'?')+' / '+(x.space||'?');by[k]=(by[k]||0)+1}
+        console.log('total ->',m.length,JSON.stringify(by));for(const x of m.slice(0,6))console.log('mem ->',x.createdAt,x.agent,x.space,(x.title||'').slice(0,50));
+        const st=await (await fetch('http://127.0.0.1:3900/v2/memory/status',{headers:H})).json();console.log('status ->',JSON.stringify(st));
+        const u=await (await fetch('http://127.0.0.1:3900/v1/sessions',{headers:{'x-api-key':process.env.KEY}})).json();const via={};for(const s of u){const k=(s.userMetadata&&s.userMetadata.agent||'?')+'/'+(s.userMetadata&&s.userMetadata.via||'api');via[k]=(via[k]||0)+1}console.log('browser sessions by agent ->',JSON.stringify(via));console.log('=== done')})().catch(e=>{console.error('FAILED',e);process.exit(1)});
     command: ["sh", "-c", "printf '%s' \"$$SCRIPT\" > /tmp/t.js && node /tmp/t.js"]
