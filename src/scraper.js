@@ -313,7 +313,12 @@ function focusText(md, { maxChars, query } = {}) {
       picked.push(b);
       used += cost;
     }
-    if (!picked.length) picked = blocks.slice(0, 0);
+    // keep the block right after each match too (labels are often followed by their value)
+    const have = new Set(picked.map((b) => b.i));
+    for (const b of [...picked]) {
+      const nb = blocks[b.i + 1];
+      if (nb && !have.has(nb.i) && used + nb.text.length + 2 <= limit) { picked.push(nb); have.add(nb.i); used += nb.text.length + 2; }
+    }
     picked.sort((a, b) => a.i - b.i);
   } else {
     picked = [];
