@@ -14,7 +14,7 @@ services:
         for p in /usr/local/bin /usr/bin /root/.npm-global/bin; do PATH="$$p:$$PATH"; done
         export PATH HOME=/root XDG_RUNTIME_DIR=/run/user/0
         set -a; . /root/.openclaw/gateway.systemd.env 2>/dev/null; set +a
-        for i in 1 2 3 4 5 6; do
+        for i in $$(seq 1 30); do
           ids=$$(timeout 40 openclaw devices list --json 2>/dev/null | python3 -c "
         import json,sys
         d=json.load(sys.stdin)
