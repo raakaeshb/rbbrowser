@@ -10,6 +10,7 @@ const scraper = require('./scraper');
 const memory = require('./memory');
 const monitor = require('./monitor');
 const { render } = require('./render');
+const gateway = require('./gateway');
 
 const SNAP_CHARS = parseInt(process.env.MCP_SNAPSHOT_CHARS || '6000', 10);
 const agentSessions = new Map(); // agent -> rbbrowser session id
@@ -283,6 +284,16 @@ function buildServer(ctx) {
       const since = Date.now() - (a.hours || 24) * 3600000;
       const ch = monitor.feed(since, a.agent ? who(a) : undefined);
       return text(ch.map((c) => `• ${c.name} (${new Date(c.t).toISOString().slice(0, 16)}): ${[...(c.matched.length ? c.matched : c.added)].slice(0, 3).join(' | ').slice(0, 300)}${c.value !== null && c.value !== undefined ? ' [value ' + c.value + ']' : ''}`).join('\n') || 'No changes.');
+    });
+
+  // token costs (from the OpenRouter token gateway)
+  tool('token_usage', 'Real OpenRouter token use and cost (USD) from the token gateway: today, by model, by day, cache rate. Use for any "what did this cost" question instead of estimating.',
+    { days: z.number().optional().describe('How many days back (default 7)') },
+    async (a) => {
+      const r = gateway.report(Math.min(Math.max(a.days || 7, 1), 60));
+      const f = (o) => Object.entries(o || {}).sort((x, y) => (y[1].cost || 0) - (x[1].cost || 0)).map(([k, v]) => `  ${k}: $${(v.cost || 0).toFixed(4)}, ${v.calls} calls, ${Math.round((v.cacheRate || 0) * 100)}% cached, avg prompt ${v.avgPrompt || 0} tok${v.errors ? ', ' + v.errors + ' errors' : ''}`).join('\n');
+      const budget = r.budgets && (r.budgets.total || Object.keys(r.budgets.perAgent || {}).length) ? `\nBudgets: ${JSON.stringify(r.budgets)}` : '';
+      return text(`Today (${r.today.day}): $${(r.today.total || 0).toFixed(4)}\nBy model (last ${r.days} days):\n${f(r.byModel) || '  none'}\nBy day:\n${f(r.byDay) || '  none'}${budget}\nNote: agents share one OpenRouter route, so costs are not split per agent.`);
     });
 
   // reports

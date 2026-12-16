@@ -40,7 +40,7 @@ Not replicated: Firecrawl's paid proxies/anti-bot, caching (`maxAge`), webhooks,
 ## MCP server (native agent tools)
 
 `POST/GET/DELETE /mcp` (Streamable HTTP, auth `Authorization: Bearer API_KEY`). Tools: `browser_open/_snapshot/_click/_type/_select/_press/_scroll/_back/_wait/_screenshot/_close`,
-`ask_human`, `web_scrape`, `web_search`, `doc_parse`, `memory_search`, `memory_save`, `monitor_add`, `monitor_changes`, `report_render`.
+`ask_human`, `token_usage`, `web_scrape`, `web_search`, `doc_parse`, `memory_search`, `memory_save`, `monitor_add`, `monitor_changes`, `report_render`.
 Pages are returned as a compact text map with numbered elements (`[12] button "Search"`); each MCP connection gets its own recorded browser session.
 OpenClaw: `openclaw mcp add rbbrowser --url http://127.0.0.1:3900/mcp --transport streamable-http` + `headers.Authorization`.
 
