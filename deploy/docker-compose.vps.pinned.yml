@@ -1,0 +1,237 @@
+# Hostinger Docker Manager deploy (no build step). Images pinned by digest and code pinned to commit 20abd26 (2026-12-19, adds code sandbox). Bump deliberately.
+# Project environment needs: API_KEY=...
+services:
+  rbbrowser:
+    image: mcr.microsoft.com/playwright:v1.49.0-noble
+    container_name: rbbrowser
+    restart: unless-stopped
+    environment:
+      API_KEY: ${API_KEY}
+      DATA_DIR: /data
+      PORT: "3900"
+      MAX_SESSIONS: "4"
+      RETENTION_DAYS: "7"
+      SCRAPE_CONCURRENCY: "3"
+      CRAWL_MAX_PAGES: "500"
+      # Token gateway: agents use http://<rbbrowser>:3900/llm/<agent>/v1 as their OpenRouter base URL
+      LLM_UPSTREAM: https://openrouter.ai/api/v1
+      LLM_BUDGETS: ${LLM_BUDGETS:-}            # e.g. "meera:1.5,chanakya:1,*:0.5" (USD per agent per day)
+      LLM_DAILY_BUDGET: ${LLM_DAILY_BUDGET:-0} # USD across all agents per day, 0 = no cap
+      LLM_DEDUPE_TTL_SEC: "120"
+      LLM_TZ_OFFSET_MIN: "330"                 # budgets reset at midnight India time
+      # Optional AI features (json/summary formats, /v2/extract): any OpenAI-compatible API, e.g. Moonshot/Kimi
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      # Push notifications when an agent needs a human (free ntfy app; keep the topic name secret)
+      NTFY_TOPIC: ${NTFY_TOPIC:-}
+      NOTIFY_WEBHOOK: ${NOTIFY_WEBHOOK:-}
+      HUMAN_WAIT_SEC: "3600"                 # parked CAPTCHA sessions wait up to 1 h for you
+      NOTIFY_BATCH_SEC: "45"                 # CAPTCHAs within 45 s become one alert
+      # Optional /v2/search: URL of a SearXNG instance
+      SEARXNG_URL: http://127.0.0.1:8080   # the searxng service below shares rbbrowser's network
+      DOCLING_URL: http://127.0.0.1:5001   # the docling service below (PDF/Word/Excel/PowerPoint reader)
+      PARSE_TIMEOUT_SEC: "900"
+      MEDIA_DIR: /oc-media
+      # Reports are written here; agents see them under /workspace/reports
+      REPORTS_DIR: /oc-reports
+      REPORT_BRAND: rbclaw
+      # Code sandbox (python_run): jobs go to the sealed rbbrowser-sandbox container through this folder
+      SANDBOX_DIR: /sandbox
+      SANDBOX_MAX_TIMEOUT: "300"
+      # Long-term memory (services below share rbbrowser's network)
+      QDRANT_URL: http://127.0.0.1:6333
+      EMBED_URL: http://127.0.0.1:11434
+      EMBED_KIND: ollama
+      EMBED_MODEL: nomic-embed-text
+      EMBED_DIMS: "768"
+      REPO_TARBALL: https://codeload.github.com/raakaeshb/rbbrowser/tar.gz/20abd26
+    volumes:
+      - data:/data
+      - npmcache:/root/.npm
+      # OpenClaw's media folder (files you send the agents), read-only, so /v2/parse can open them by path
+      - /root/.openclaw/workspace/media:/oc-media:ro
+      - /root/.openclaw/workspace/reports:/oc-reports
+      - sandbox_jobs:/sandbox
+    network_mode: bridge          # same network as the OpenClaw sandbox containers
+    shm_size: "1gb"
+    mem_limit: "4g"
+    ports:
+      - "127.0.0.1:3900:3900"     # only reachable from the VPS itself
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        rm -rf /app && mkdir -p /app && cd /app
+        node -e "fetch(process.env.REPO_TARBALL).then(r=>{if(!r.ok)throw new Error(r.status);return r.arrayBuffer()}).then(b=>require('fs').writeFileSync('/tmp/src.tgz',Buffer.from(b)))"
+        tar -xzf /tmp/src.tgz --strip-components=1
+        npm install --omit=dev --no-audit --no-fund
+        command -v ffmpeg >/dev/null || (apt-get update -qq && apt-get install -y -qq ffmpeg >/dev/null 2>&1 && echo ffmpeg-ready) &
+        exec node src/server.js
+
+  # Writes the SearXNG config (kept inline, no download needed) into a volume, then exits
+  searxng-config:
+    image: alpine:3.20
+    network_mode: none
+    restart: "no"
+    volumes:
+      - searxng_config:/cfg
+    environment:
+      SETTINGS: |
+        # Private SearXNG for rbbrowser agents. Only these keys override SearXNG's defaults.
+        use_default_settings: true
+        general:
+          instance_name: "rbbrowser search"
+          contact_url: "https://github.com/raakaeshb/rbbrowser"   # required by Wikipedia/Wikidata/OSM engines
+        server:
+          secret_key: "overridden-by-SEARXNG_SECRET"
+          limiter: false          # private instance, only our agents use it
+          public_instance: false
+          image_proxy: false
+        search:
+          safe_search: 0
+          formats:
+            - html
+            - json
+        outgoing:
+          request_timeout: 6.0
+          max_request_timeout: 12.0
+    command: ["sh", "-c", "printf '%s' \"$$SETTINGS\" > /cfg/settings.yml && echo settings-ready"]
+
+  # Private web search engine (only reachable through rbbrowser)
+  searxng:
+    image: searxng/searxng@sha256:2c7656ab9a5f6d50783c9345174d126c070de859ac784045b603b90db7effcd0
+    container_name: rbbrowser-searxng
+    restart: unless-stopped
+    network_mode: "service:rbbrowser"
+    depends_on:
+      searxng-config:
+        condition: service_completed_successfully
+      rbbrowser:
+        condition: service_started
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-change-me-searxng-secret}
+      SEARXNG_BASE_URL: http://127.0.0.1:8080/
+    volumes:
+      - searxng_config:/etc/searxng
+      - searxng_cache:/var/cache/searxng
+    mem_limit: "768m"
+
+  # Document reader: PDF, Word, Excel, PowerPoint, images -> markdown (CPU only, first start downloads a large image)
+  docling:
+    image: quay.io/docling-project/docling-serve-cpu@sha256:4613d3fbdf00c17d09fc875048df1f9ac3a103a5bcda3ad55463523c60f6f648
+    container_name: rbbrowser-docling
+    restart: unless-stopped
+    network_mode: "service:rbbrowser"
+    depends_on:
+      rbbrowser:
+        condition: service_started
+    environment:
+      DOCLING_SERVE_ENABLE_UI: "false"
+      UVICORN_PORT: "5001"
+      UVICORN_WORKERS: "1"
+      DOCLING_SERVE_ENG_LOC_NUM_WORKERS: "1"
+      OMP_NUM_THREADS: "2"
+    mem_limit: "4g"
+
+  # Long-term memory database
+  qdrant:
+    image: qdrant/qdrant@sha256:82ffd84c4e2fff9634e7d2ef1e48c17f397585e0f96e6d90362b95c89d8e6439
+    container_name: rbbrowser-qdrant
+    restart: unless-stopped
+    network_mode: "service:rbbrowser"
+    depends_on:
+      rbbrowser:
+        condition: service_started
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    mem_limit: "1g"
+
+  # Embedding model for memory search (nomic-embed-text on CPU, via Ollama; pulled once into a volume)
+  embeddings:
+    image: ollama/ollama@sha256:d7edb5650ebf7affccf385e66c64dd65c73bb4d49b8d56f9d1250f5873ffcc06
+    container_name: rbbrowser-embeddings
+    restart: unless-stopped
+    network_mode: "service:rbbrowser"
+    depends_on:
+      rbbrowser:
+        condition: service_started
+    environment:
+      OLLAMA_HOST: 127.0.0.1:11434
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+    entrypoint: ["/bin/sh", "-c", "ollama serve & for i in $$(seq 1 30); do ollama list >/dev/null 2>&1 && break; sleep 1; done; ollama pull nomic-embed-text && echo embed-model-ready; wait"]
+    volumes:
+      - embed_cache:/root/.ollama
+    mem_limit: "1500m"
+
+  # Code sandbox step 1: installs the Python libraries into a volume (needs internet; exits when done)
+  sandbox-setup:
+    image: python:3.12-slim
+    network_mode: bridge
+    restart: "no"
+    volumes:
+      - sandbox_pylib:/pylib
+    environment:
+      RAW: https://raw.githubusercontent.com/raakaeshb/rbbrowser/20abd26/deploy/sandbox
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        cd /pylib
+        for f in runner.py harness.py requirements.txt; do
+          python -c "import urllib.request,sys; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])" "$$RAW/$$f" "/pylib/$$f.new"
+          mv "/pylib/$$f.new" "/pylib/$$f"
+        done
+        H=$$(sha256sum requirements.txt | cut -c1-16)
+        if [ "$$(cat .installed 2>/dev/null)" != "$$H" ]; then
+          rm -rf site.new && pip install -q --no-cache-dir --target site.new -r requirements.txt
+          rm -rf site && mv site.new site && echo "$$H" > .installed
+        fi
+        echo sandbox-libraries-ready
+
+  # Code sandbox step 2: runs agents' Python with NO network, read-only system, as an unprivileged user
+  sandbox:
+    image: python:3.12-slim
+    container_name: rbbrowser-sandbox
+    restart: unless-stopped
+    network_mode: none
+    init: true
+    read_only: true
+    depends_on:
+      sandbox-setup:
+        condition: service_completed_successfully
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER, KILL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      SANDBOX_MAX_TIMEOUT: "300"
+      SANDBOX_MEM_MB: "1024"
+      SANDBOX_FILE_MB: "100"
+      SANDBOX_PYLIB: /pylib/site
+    volumes:
+      - sandbox_jobs:/jobs
+      - sandbox_pylib:/pylib:ro
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    mem_limit: "1536m"
+    cpus: 2
+    pids_limit: 256
+    command: ["python", "-u", "/pylib/runner.py"]
+
+volumes:
+  qdrant_data:
+  embed_cache:
+  searxng_config:
+  searxng_cache:
+  data:
+    name: rbbrowser_data
+  npmcache:
+  sandbox_jobs:
+  sandbox_pylib:
+
