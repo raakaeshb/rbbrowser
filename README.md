@@ -40,7 +40,7 @@ Not replicated: Firecrawl's paid proxies/anti-bot, caching (`maxAge`), webhooks,
 ## MCP server (native agent tools)
 
 `POST/GET/DELETE /mcp` (Streamable HTTP, auth `Authorization: Bearer API_KEY`). Tools: `browser_open/_snapshot/_click/_type/_select/_press/_scroll/_back/_wait/_screenshot/_close`,
-`ask_human`, `token_usage`, `web_scrape`, `web_search`, `doc_parse`, `memory_search`, `memory_save`, `monitor_add`, `monitor_changes`, `report_render`.
+`ask_human`, `token_usage`, `web_scrape`, `web_search`, `doc_parse`, `memory_search`, `memory_save`, `monitor_add`, `monitor_changes`, `report_render`, `python_run`.
 Pages are returned as a compact text map with numbered elements (`[12] button "Search"`); each MCP connection gets its own recorded browser session.
 OpenClaw: `openclaw mcp add rbbrowser --url http://127.0.0.1:3900/mcp --transport streamable-http` + `headers.Authorization`.
 
@@ -49,6 +49,15 @@ OpenClaw: `openclaw mcp add rbbrowser --url http://127.0.0.1:3900/mcp --transpor
 - `POST /v2/monitors` – watch a page on a schedule; diff, `keywords`/`number` rules, ntfy alerts; `GET /v2/monitors/changes`; dashboard page `/monitors.html`.
 - `POST /v2/memory` (+ `/search`) – semantic memory in Qdrant with local `bge-small-en-v1.5` embeddings (TEI); shared or per-agent private; ingest text, URLs or files by path.
 - `POST /v2/render` – markdown → PDF/DOCX/PNG/HTML with letterhead, tables and ```chart``` blocks (Chart.js); saved to `REPORTS_DIR`.
+
+## Code sandbox (`python_run`, `POST /v2/python`)
+
+A ChatGPT-style code interpreter. Agents send Python code (plus files Rakesh sent, by path); it runs in the
+`rbbrowser-sandbox` container: **no network**, read-only system, unprivileged user, about 1 GB memory, 2 CPUs,
+256 processes, up to 300 s, 100 MB per file. Libraries: pandas, numpy, matplotlib, seaborn, scipy, statsmodels,
+openpyxl, xlrd, xlsxwriter, python-docx, pdfplumber, pillow. Files saved to `out/` (and any open matplotlib
+figures) land in `reports/sandbox/<id>/`. Jobs pass through a shared volume, so the sandbox needs no Docker socket
+and no network port. Libraries are installed once by `sandbox-setup`; edit `deploy/sandbox/requirements.txt` to add more.
 
 ## Run on your VPS (Docker)
 

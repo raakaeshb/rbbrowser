@@ -1,0 +1,15 @@
+numpy
+pandas
+matplotlib
+seaborn
+scipy
+statsmodels
+openpyxl
+xlrd
+xlsxwriter
+pyxlsb
+python-docx
+pdfplumber
+pillow
+tabulate
+python-dateutil

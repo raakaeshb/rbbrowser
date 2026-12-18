@@ -11,6 +11,7 @@ const memory = require('./memory');
 const monitor = require('./monitor');
 const { render } = require('./render');
 const gateway = require('./gateway');
+const sandbox = require('./sandbox');
 
 const SNAP_CHARS = parseInt(process.env.MCP_SNAPSHOT_CHARS || '6000', 10);
 const agentSessions = new Map(); // agent -> rbbrowser session id
@@ -139,7 +140,7 @@ const S = z.string().optional().describe('Session id (optional; defaults to your
 
 // ---------- server ----------
 function buildServer(ctx) {
-  const server = new McpServer({ name: 'rbbrowser', version: '1.0.0' }, { instructions: 'Real Chrome browser, web search, page/PDF reading, long-term memory, page monitors and PDF reports on Rakesh\'s server. Prefer web_scrape/web_search for reading; use browser_* only to click or type. Never type passwords, OTPs or card numbers: use ask_human. Never buy, send or submit anything without Rakesh\'s explicit yes.' });
+  const server = new McpServer({ name: 'rbbrowser', version: '1.0.0' }, { instructions: 'Real Chrome browser, web search, page/PDF reading, long-term memory, page monitors, PDF reports and a Python sandbox (python_run) on Rakesh\'s server. Prefer web_scrape/web_search for reading; use browser_* only to click or type. Never type passwords, OTPs or card numbers: use ask_human. Never buy, send or submit anything without Rakesh\'s explicit yes.' });
   const who = (a) => String((a && a.agent) || ctx.agent || 'mcp').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 40) || 'mcp';
   const keyOf = (a) => who(a) + ':' + (ctx.sid || '');
   const sess = (a, create = false) => sessionFor(who(a), a, create, keyOf(a));
@@ -302,6 +303,15 @@ function buildServer(ctx) {
     async (a) => {
       const r = await render({ markdown: a.markdown, title: a.title, subtitle: a.subtitle, format: a.format || 'pdf', landscape: a.landscape, author: who(a) }, scraper.getBrowser);
       return text(`Created ${r.format.toUpperCase()}${r.pages ? `, ${r.pages} page(s)` : ''}: ${r.path}`);
+    });
+
+  tool('python_run', 'Run Python code in a sealed sandbox (no internet, about 1 GB memory, up to 300 s). Has pandas, numpy, matplotlib, seaborn, scipy, statsmodels, openpyxl, xlrd, xlsxwriter, python-docx, pdfplumber, pillow. Pass files Rakesh sent (/workspace/media/...) or earlier outputs in "files"; they are copied into the working folder by file name. print() results; save charts, Excel or CSV files into the "out/" folder (open matplotlib figures are saved automatically). Returns the output and the paths of saved files to send Rakesh. Each run starts fresh: nothing is kept between runs except saved files.',
+    { code: z.string().describe('Python 3.12 code'), files: z.array(z.string()).optional().describe('Input file paths, e.g. /workspace/media/inbound/sales.xlsx'), timeout: z.number().optional().describe('Seconds, default 60, max 300'), agent: agentArg },
+    async (a) => {
+      const r = await sandbox.run({ code: a.code, files: a.files, timeout: a.timeout });
+      const out = text(sandbox.format(r));
+      if (!r.success) out.isError = true;
+      return out;
     });
 
   return server;

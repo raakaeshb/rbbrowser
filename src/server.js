@@ -198,6 +198,11 @@ fc.get('/status', (_req, res) => res.json({ success: true, ...scraper.status() }
 const { render } = require('./render');
 fc.post('/render', fcWrap(async (req, res) => { req.setTimeout(5 * 60 * 1000); res.json(await render(req.body || {}, scraper.getBrowser)); }));
 
+// ---------- code sandbox ----------
+const sandbox = require('./sandbox');
+fc.post('/python', fcWrap(async (req, res) => { req.setTimeout(12 * 60 * 1000); res.json(await sandbox.run(req.body || {})); }));
+fc.get('/python/status', (_req, res) => res.json({ success: true, ...sandbox.stats() }));
+
 // ---------- long-term memory ----------
 const memory = require('./memory');
 fc.post('/memory', fcWrap(async (req, res) => {

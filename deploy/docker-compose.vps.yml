@@ -36,6 +36,9 @@ services:
       # Reports are written here; agents see them under /workspace/reports
       REPORTS_DIR: /oc-reports
       REPORT_BRAND: rbclaw
+      # Code sandbox (python_run): jobs go to the sealed rbbrowser-sandbox container through this folder
+      SANDBOX_DIR: /sandbox
+      SANDBOX_MAX_TIMEOUT: "300"
       # Long-term memory (services below share rbbrowser's network)
       QDRANT_URL: http://127.0.0.1:6333
       EMBED_URL: http://127.0.0.1:11434
@@ -49,6 +52,7 @@ services:
       # OpenClaw's media folder (files you send the agents), read-only, so /v2/parse can open them by path
       - /root/.openclaw/workspace/media:/oc-media:ro
       - /root/.openclaw/workspace/reports:/oc-reports
+      - sandbox_jobs:/sandbox
     network_mode: bridge          # same network as the OpenClaw sandbox containers
     shm_size: "1gb"
     mem_limit: "4g"
@@ -164,6 +168,62 @@ services:
       - embed_cache:/root/.ollama
     mem_limit: "1500m"
 
+  # Code sandbox step 1: installs the Python libraries into a volume (needs internet; exits when done)
+  sandbox-setup:
+    image: python:3.12-slim
+    network_mode: bridge
+    restart: "no"
+    volumes:
+      - sandbox_pylib:/pylib
+    environment:
+      RAW: https://raw.githubusercontent.com/raakaeshb/rbbrowser/main/deploy/sandbox
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        cd /pylib
+        for f in runner.py harness.py requirements.txt; do
+          python -c "import urllib.request,sys; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])" "$$RAW/$$f" "/pylib/$$f.new"
+          mv "/pylib/$$f.new" "/pylib/$$f"
+        done
+        H=$$(sha256sum requirements.txt | cut -c1-16)
+        if [ "$$(cat .installed 2>/dev/null)" != "$$H" ]; then
+          rm -rf site.new && pip install -q --no-cache-dir --target site.new -r requirements.txt
+          rm -rf site && mv site.new site && echo "$$H" > .installed
+        fi
+        echo sandbox-libraries-ready
+
+  # Code sandbox step 2: runs agents' Python with NO network, read-only system, as an unprivileged user
+  sandbox:
+    image: python:3.12-slim
+    container_name: rbbrowser-sandbox
+    restart: unless-stopped
+    network_mode: none
+    init: true
+    read_only: true
+    depends_on:
+      sandbox-setup:
+        condition: service_completed_successfully
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER, KILL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      SANDBOX_MAX_TIMEOUT: "300"
+      SANDBOX_MEM_MB: "1024"
+      SANDBOX_FILE_MB: "100"
+      SANDBOX_PYLIB: /pylib/site
+    volumes:
+      - sandbox_jobs:/jobs
+      - sandbox_pylib:/pylib:ro
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    mem_limit: "1536m"
+    cpus: 2
+    pids_limit: 256
+    command: ["python", "-u", "/pylib/runner.py"]
+
 volumes:
   qdrant_data:
   embed_cache:
@@ -172,3 +232,5 @@ volumes:
   data:
     name: rbbrowser_data
   npmcache:
+  sandbox_jobs:
+  sandbox_pylib:
