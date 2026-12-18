@@ -1,0 +1,29 @@
+services:
+  diag:
+    image: alpine:3.20
+    privileged: true
+    pid: host
+    network_mode: host
+    restart: "no"
+    volumes:
+      - /:/host
+    environment:
+      SCRIPT: |
+        #!/bin/bash
+        # Read-only: voice settings docs for the installed OpenClaw, current config, resources.
+        export HOME=/root XDG_RUNTIME_DIR=/run/user/0
+        D=$$(dirname $$(readlink -f $$(command -v openclaw)))/..; D=$$(readlink -f $$D)
+        echo "openclaw dir: $$D"; openclaw --version 2>/dev/null
+        for f in docs/nodes/audio.md docs/tools/tts/configuration.md docs/tools/tts/field-reference.md docs/tools/tts/output.md docs/tools/tts/api.md; do
+          [ -f "$$D/$$f" ] && { echo "===== $$f"; grep -v '^\s*$$' "$$D/$$f" | cut -c1-220; } || echo "missing $$f"
+        done | head -900
+        echo "===== config"
+        python3 - <<'PY'
+        import json; c=json.load(open('/root/.openclaw/openclaw.json'))
+        print('tools.media:', json.dumps(c.get('tools',{}).get('media')))
+        print('messages.tts:', json.dumps(c.get('messages',{}).get('tts')))
+        print('auth profiles:', list((c.get('auth') or {}).get('profiles',{}).keys()))
+        PY
+        echo "===== resources"; nproc; free -m | head -2; df -h / | tail -1; command -v ffmpeg || echo "no ffmpeg on host"
+        echo "=== done"
+    command: ["sh", "-c", "printf '%s' \"$$SCRIPT\" > /host/tmp/rb-diag.sh && chroot /host bash /tmp/rb-diag.sh 2>&1; rm -f /host/tmp/rb-diag.sh"]
