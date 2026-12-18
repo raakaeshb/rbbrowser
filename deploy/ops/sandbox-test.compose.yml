@@ -1,0 +1,27 @@
+services:
+  test:
+    image: mcr.microsoft.com/playwright:v1.49.0-noble
+    network_mode: "container:rbbrowser"
+    restart: "no"
+    environment:
+      KEY: ${KEY}
+      SCRIPT: |
+        const B='http://127.0.0.1:3900', H={authorization:'Bearer '+process.env.KEY,'content-type':'application/json'};
+        const py=async(code,timeout)=>{const r=await fetch(B+'/v2/python',{method:'POST',headers:H,body:JSON.stringify({code,timeout})});return r.json()};
+        (async()=>{
+          let r=await py("import pandas as pd, numpy as np, matplotlib.pyplot as plt\ndf=pd.DataFrame({'day':range(1,8),'pnl':np.cumsum([5,-2,7,3,-4,6,2])})\nprint(df.to_string(index=False))\ndf.plot(x='day',y='pnl',title='Test P&L')");
+          console.log('chart ->',r.success,r.seconds+'s',JSON.stringify(r.files),'\n'+(r.stdout||'')+(r.stderr||r.error||''));
+          r=await py("import urllib.request\ntry:\n urllib.request.urlopen('https://example.com',timeout=5); print('NETWORK OPEN')\nexcept Exception as e: print('blocked:',type(e).__name__)");
+          console.log('network ->',(r.stdout||r.error||'').trim());
+          r=await py("import os\nprint(os.getuid())\nfor p in ['/jobs/queue','/root','/etc/shadow']:\n try: os.listdir(p) if p!='/etc/shadow' else open(p).read(); print(p,'READABLE')\n except Exception as e: print(p,'denied')");
+          console.log('isolation ->',(r.stdout||r.error||'').trim().replace(/\n/g,' | '));
+          r=await py('while True: pass',3); console.log('timeout ->',r.timed_out,r.seconds);
+          const st=await (await fetch(B+'/v2/python/status',{headers:H})).json(); console.log('status ->',JSON.stringify(st));
+          const init=await fetch(B+'/mcp',{method:'POST',headers:{...H,accept:'application/json, text/event-stream'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'sandbox-test',version:'1'}}})});
+          const sid=init.headers.get('mcp-session-id'); await init.text();
+          const MH={...H,accept:'application/json, text/event-stream','mcp-session-id':sid};
+          await fetch(B+'/mcp',{method:'POST',headers:MH,body:JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})});
+          const tl=await (await fetch(B+'/mcp',{method:'POST',headers:MH,body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/list'})})).text();
+          const names=[...tl.matchAll(/"name":"([a-z_]+)"/g)].map(m=>m[1]); console.log('mcp tools ->',names.length,names.includes('python_run')?'python_run listed':'python_run MISSING');
+          console.log('=== done')})().catch(e=>{console.error('FAILED',e);process.exit(1)});
+    command: ["sh", "-c", "printf '%s' \"$$SCRIPT\" > /tmp/t.js && node /tmp/t.js"]
