@@ -1,0 +1,13 @@
+services:
+  run:
+    image: alpine:3.20
+    privileged: true
+    pid: host
+    network_mode: host
+    restart: "no"
+    volumes:
+      - /:/host
+    environment:
+      SRC: https://raw.githubusercontent.com/raakaeshb/rbbrowser/${REF:-main}/deploy/google/${SCRIPT_NAME}
+      ARGS: ${ARGS:-}
+    command: ["sh", "-c", "wget -qO /host/tmp/rb-run.sh \"$$SRC\" && chroot /host bash /tmp/rb-run.sh $$ARGS 2>&1; rm -f /host/tmp/rb-run.sh"]
