@@ -10,8 +10,8 @@ TTS_MODEL=speaches-ai/Kokoro-82M-v1.0-ONNX
 V=http://127.0.0.1:8010
 
 echo "--- 1. voice server"
-for i in $(seq 1 60); do curl -sf $V/health >/dev/null && break; sleep 5; done
-curl -sf $V/health >/dev/null || { echo "voice server not up"; exit 1; }
+for i in $(seq 1 60); do curl -sf -H "Authorization: Bearer $VOICE_API_KEY" $V/health >/dev/null && break; sleep 5; done
+curl -sf -H "Authorization: Bearer $VOICE_API_KEY" $V/health >/dev/null || { echo "voice server not up"; exit 1; }
 for i in $(seq 1 60); do
   M=$(curl -s -H "Authorization: Bearer $VOICE_API_KEY" $V/v1/models)
   echo "$M" | grep -q "$STT_MODEL" && echo "$M" | grep -q "Kokoro" && break; sleep 10
