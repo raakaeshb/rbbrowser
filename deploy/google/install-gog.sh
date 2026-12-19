@@ -1,7 +1,7 @@
 #!/bin/bash
 # Install the gog Google Workspace CLI for Meera (runs as clawagents via the claude wrapper). No Google access yet.
-set -e
 export HOME=/root
+fail() { echo "FAILED: $1"; exit 1; }
 API=https://api.github.com/repos/openclaw/gogcli/releases/latest
 J=$(curl -fsSL $API)
 TAG=$(echo "$J" | python3 -c "import json,sys;print(json.load(sys.stdin)['tag_name'])")
@@ -9,10 +9,12 @@ URL=$(echo "$J" | python3 -c "import json,sys;print([a['browser_download_url'] f
 SUMS=$(echo "$J" | python3 -c "import json,sys;print(([a['browser_download_url'] for a in json.load(sys.stdin)['assets'] if 'checksums' in a['name']]+[''])[0])")
 echo "gog $TAG"
 D=$(mktemp -d); cd $D
-curl -fsSL -o gog.tgz "$URL"
-if [ -n "$SUMS" ]; then curl -fsSL -o sums.txt "$SUMS"; E=$(grep "$(basename $URL)" sums.txt | cut -d' ' -f1); A=$(sha256sum gog.tgz | cut -d' ' -f1); [ "$E" = "$A" ] && echo "checksum ok" || { echo "CHECKSUM MISMATCH"; exit 1; }; else echo "no checksum file published"; fi
-tar -xzf gog.tgz; B=$(find . -type f -name gog | head -1)
-install -d /usr/local/lib/gog && install -m 755 "$B" /usr/local/lib/gog/gog
+echo "asset: $URL"; echo "sums: $SUMS"
+curl -fsSL -o gog.tgz "$URL" || fail "download"
+ls -la gog.tgz
+if [ -n "$SUMS" ]; then curl -fsSL -o sums.txt "$SUMS" || fail "checksums download"; E=$(grep "$(basename "$URL")" sums.txt | cut -d' ' -f1); A=$(sha256sum gog.tgz | cut -d' ' -f1); echo "expected ${E:-none} got $A"; [ -n "$E" ] && [ "$E" = "$A" ] || fail "checksum"; echo "checksum ok"; else echo "no checksum file published"; fi
+tar -xzf gog.tgz || fail "untar"; B=$(find . -type f -name gog | head -1); echo "binary: $B"; [ -n "$B" ] || fail "no gog binary in archive"
+install -d /usr/local/lib/gog && install -m 755 "$B" /usr/local/lib/gog/gog || fail "install"
 cd /; rm -rf $D
 # Keyring password (file backend, headless) readable only by root and clawagents
 if [ ! -f /etc/gog.env ]; then
