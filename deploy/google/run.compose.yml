@@ -10,4 +10,6 @@ services:
     environment:
       SRC: https://raw.githubusercontent.com/raakaeshb/rbbrowser/${REF:-main}/deploy/google/${SCRIPT_NAME}
       ARGS: ${ARGS:-}
-    command: ["sh", "-c", "wget -qO /host/tmp/rb-run.sh \"$$SRC\" && chroot /host bash /tmp/rb-run.sh $$ARGS 2>&1; rm -f /host/tmp/rb-run.sh"]
+      GOG_CLIENT_B64: ${GOG_CLIENT_B64:-}
+      GOG_REDIRECT: ${GOG_REDIRECT:-}
+    command: ["sh", "-c", "wget -qO /host/tmp/rb-run.sh \"$$SRC\" && chroot /host env GOG_CLIENT_B64=\"$$GOG_CLIENT_B64\" GOG_REDIRECT=\"$$GOG_REDIRECT\" bash /tmp/rb-run.sh $$ARGS 2>&1; rm -f /host/tmp/rb-run.sh"]
