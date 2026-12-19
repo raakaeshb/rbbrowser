@@ -22,9 +22,14 @@ if (!config.apiKey) {
 function keyFrom(req) {
   const h = req.headers['x-api-key'] || (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
   if (h) return h;
-  const u = new URL(req.url, 'http://x');
-  return u.searchParams.get('apiKey') || '';
+  // Query-string keys only where a browser cannot send headers: the MP4 download link, the CDP connect URL the docs give agents, and the live view.
+  const path = new URL(req.url, 'http://x').pathname;
+  const queryOk = (req.method === 'GET' && /^\/v1\/sessions\/[\w-]+\/recording\.mp4$/.test(path)) ||
+    (req.headers.upgrade === 'websocket' && /^\/v1\/(live|connect)\/[\w-]+$/.test(path));
+  if (!queryOk) return '';
+  return new URL(req.url, 'http://x').searchParams.get('apiKey') || '';
 }
+
 
 function validKey(k) {
   const a = Buffer.from(String(k));
@@ -50,6 +55,7 @@ require('./mcp').mount(app, validKey, keyFrom);
 
 // ---------- token gateway (OpenRouter proxy) ----------
 const gateway = require('./gateway');
+// The gateway forwards the caller's OpenRouter key in Authorization. The port is bound to 127.0.0.1, so /llm stays open on loopback.
 app.use('/llm', gateway.router);
 
 const api = express.Router();

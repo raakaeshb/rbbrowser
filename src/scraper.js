@@ -7,6 +7,7 @@ const TurndownService = require('turndown');
 const { gfm } = require('turndown-plugin-gfm');
 const config = require('./config');
 const { DETECT_CHALLENGE } = require('./detect');
+const { assertPublicUrl } = require('./netguard');
 const cookiejar = require('./cookiejar');
 
 const READABILITY_SRC = fs.readFileSync(require.resolve('@mozilla/readability/Readability.js'), 'utf8');
@@ -81,10 +82,21 @@ tdMain.remove(['script', 'style', 'noscript', 'iframe', 'svg', 'canvas', 'templa
 const decodeEnt = (t) => String(t || '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").trim();
 async function fetchScrape(url, opts, formats) {
   const timeout = Math.min(Math.max(parseInt(opts.timeout || 30000, 10), 1000), 120000);
-  const r = await fetch(url, {
-    headers: { 'user-agent': FETCH_UA, accept: 'text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.8', 'accept-language': 'en-IN,en;q=0.9', ...(opts.headers || {}) },
-    redirect: 'follow', signal: AbortSignal.timeout(timeout),
-  });
+  // SSRF guard: check every hop (including redirects) before connecting.
+  let cur = url;
+  let r;
+  for (let hop = 0; hop < 5; hop++) {
+    await assertPublicUrl(cur);
+    r = await fetch(cur, {
+      headers: { 'user-agent': FETCH_UA, accept: 'text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.8', 'accept-language': 'en-IN,en;q=0.9', ...(opts.headers || {}) },
+      redirect: 'manual', signal: AbortSignal.timeout(timeout),
+    });
+    const loc = r.headers.get('location');
+    if ([301, 302, 303, 307, 308].includes(r.status) && loc) { cur = new URL(loc, cur).toString(); continue; }
+    break;
+  }
+  if (r.status >= 300 && r.status < 400) throw httpErr(502, 'too many redirects');
+  url = cur;
   const ct = (r.headers.get('content-type') || '').split(';')[0];
   if (S.docling && /pdf|officedocument|msword|ms-excel|ms-powerpoint/.test(ct)) {
     const d = await parseDoc({ url, formats: Object.keys(formats).filter((f) => TO_FORMAT[f]) });
@@ -171,6 +183,13 @@ async function scrape(opts) {
       if (opts.shareCookies !== false) { const jarCookies = cookiejar.all(); if (jarCookies.length) await ctx.addCookies(jarCookies).catch(() => {}); }
       const page = await ctx.newPage();
       if (!formats.screenshot) await page.route('**/*', (r) => (['media', 'font'].includes(r.request().resourceType()) ? r.abort() : r.continue()));
+      // SSRF guard for the browser engine: every request (page, redirect, subresource) must resolve to a public address.
+      await page.route('**/*', async (r) => {
+        const u = r.request().url();
+        if (/^(data|blob|about):/.test(u)) return r.fallback();
+        try { await assertPublicUrl(u); } catch (_) { return r.abort('blockedbyclient'); }
+        return r.fallback();  // hand back to the media/font filter above
+      });
       let res;
       try {
         res = await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
