@@ -6,5 +6,5 @@ install -d -o clawagents -g clawagents $D
 wget -qO $D/SKILL.md "https://raw.githubusercontent.com/raakaeshb/rbbrowser/${1:-main}/deploy/google/SKILL.md" && chown clawagents:clawagents $D/SKILL.md
 echo "skill: $(wc -l < $D/SKILL.md) lines"
 su -s /bin/bash clawagents -c 'gog --version' | head -1
-timeout 60 openclaw skills list 2>&1 | grep -v DEP_PLUGIN | grep -iE "google|gog|eligible|ready" | head -8
+timeout 60 openclaw skills list 2>&1 | grep -v DEP_PLUGIN | grep -iE "google|gog|📧" | head -8
 echo "=== done"
