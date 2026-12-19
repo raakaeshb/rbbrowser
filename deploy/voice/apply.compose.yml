@@ -1,0 +1,13 @@
+services:
+  apply:
+    image: alpine:3.20
+    privileged: true
+    pid: host
+    network_mode: host
+    restart: "no"
+    volumes:
+      - /:/host
+    environment:
+      VOICE_API_KEY: ${VOICE_API_KEY}
+      SRC: https://raw.githubusercontent.com/raakaeshb/rbbrowser/${REF:-main}/deploy/voice/apply-voice.sh
+    command: ["sh", "-c", "wget -qO /host/tmp/rb-apply-voice.sh \"$$SRC\" && chroot /host env VOICE_API_KEY=\"$$VOICE_API_KEY\" bash /tmp/rb-apply-voice.sh 2>&1; rm -f /host/tmp/rb-apply-voice.sh"]
