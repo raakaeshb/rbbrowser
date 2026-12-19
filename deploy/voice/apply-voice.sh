@@ -35,7 +35,7 @@ cat > /usr/local/bin/rb-tts <<'S'
 # rb-tts TEXT OUTPUT_FILE -> Ogg/Opus voice note (self-hosted Kokoro). Hindi script switches to a Hindi voice.
 . /etc/rbvoice.env
 VOICE=${RB_VOICE:-af_heart}
-printf '%s' "$1" | grep -qP '[\x{0900}-\x{097F}]' && VOICE=hf_alpha
+python3 -c 'import sys,re;sys.exit(0 if re.search("[\u0900-\u097F]",sys.argv[1]) else 1)' "$1" && VOICE=hf_alpha
 T=$(mktemp --suffix .wav)
 python3 -c 'import json,sys;print(json.dumps({"model":"speaches-ai/Kokoro-82M-v1.0-ONNX","voice":sys.argv[2],"input":sys.argv[1],"response_format":"wav"}))' "$1" "$VOICE" \
  | curl -sS --fail --max-time 110 -H "Authorization: Bearer $VOICE_API_KEY" -H 'content-type: application/json' --data-binary @- -o "$T" http://127.0.0.1:8000/v1/audio/speech \
