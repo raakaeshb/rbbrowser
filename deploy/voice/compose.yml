@@ -1,7 +1,7 @@
 # rbvoice: free, self-hosted speech for the agents (no per-use cost, audio never leaves the server).
 #   Listening: Whisper large-v3-turbo (faster-whisper, int8 on CPU), auto language detection
 #   Speaking:  Kokoro-82M
-# OpenAI-compatible API on 127.0.0.1:8000 (VPS only). Project environment needs: VOICE_API_KEY=...
+# OpenAI-compatible API on 127.0.0.1:8010 (VPS only). Project environment needs: VOICE_API_KEY=...
 services:
   voice:
     image: ghcr.io/speaches-ai/speaches:latest-cpu
@@ -9,7 +9,7 @@ services:
     restart: unless-stopped
     network_mode: bridge
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:8010:8000"
     environment:
       API_KEY: ${VOICE_API_KEY}
       ENABLE_UI: "false"

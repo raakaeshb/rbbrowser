@@ -7,7 +7,7 @@ set -a; . /root/.openclaw/gateway.systemd.env 2>/dev/null; set +a
 [ -n "$VOICE_API_KEY" ] || { echo "VOICE_API_KEY missing"; exit 1; }
 STT_MODEL=deepdml/faster-whisper-large-v3-turbo-ct2
 TTS_MODEL=speaches-ai/Kokoro-82M-v1.0-ONNX
-V=http://127.0.0.1:8000
+V=http://127.0.0.1:8010
 
 echo "--- 1. voice server"
 for i in $(seq 1 60); do curl -sf $V/health >/dev/null && break; sleep 5; done
@@ -28,7 +28,7 @@ cat > /usr/local/bin/rb-stt <<'S'
 . /etc/rbvoice.env
 exec curl -sS --fail --max-time 170 -H "Authorization: Bearer $VOICE_API_KEY" \
   -F "file=@$1" -F model=deepdml/faster-whisper-large-v3-turbo-ct2 -F response_format=text -F temperature=0 \
-  http://127.0.0.1:8000/v1/audio/transcriptions
+  http://127.0.0.1:8010/v1/audio/transcriptions
 S
 cat > /usr/local/bin/rb-tts <<'S'
 #!/bin/bash
@@ -38,7 +38,7 @@ VOICE=${RB_VOICE:-af_heart}
 python3 -c 'import sys,re;sys.exit(0 if re.search("[\u0900-\u097F]",sys.argv[1]) else 1)' "$1" && VOICE=hf_alpha
 T=$(mktemp --suffix .wav)
 python3 -c 'import json,sys;print(json.dumps({"model":"speaches-ai/Kokoro-82M-v1.0-ONNX","voice":sys.argv[2],"input":sys.argv[1],"response_format":"wav"}))' "$1" "$VOICE" \
- | curl -sS --fail --max-time 110 -H "Authorization: Bearer $VOICE_API_KEY" -H 'content-type: application/json' --data-binary @- -o "$T" http://127.0.0.1:8000/v1/audio/speech \
+ | curl -sS --fail --max-time 110 -H "Authorization: Bearer $VOICE_API_KEY" -H 'content-type: application/json' --data-binary @- -o "$T" http://127.0.0.1:8010/v1/audio/speech \
  || { rm -f "$T"; exit 1; }
 ffmpeg -loglevel error -y -i "$T" -c:a libopus -b:a 32k -ac 1 -ar 48000 -application voip -f ogg "$2"; rc=$?
 rm -f "$T"; exit $rc
