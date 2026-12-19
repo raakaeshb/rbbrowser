@@ -27,7 +27,7 @@ cat > /usr/local/bin/rb-stt <<'S'
 # rb-stt AUDIO_FILE -> prints the transcript (self-hosted Whisper large-v3-turbo, language auto-detected)
 . /etc/rbvoice.env
 exec curl -sS --fail --max-time 170 -H "Authorization: Bearer $VOICE_API_KEY" \
-  -F "file=@$1" -F model=deepdml/faster-whisper-large-v3-turbo-ct2 -F response_format=text -F temperature=0 \
+  -F "file=@$1" -F model=deepdml/faster-whisper-large-v3-turbo-ct2 -F response_format=text -F temperature=0 -F "prompt=Rakesh, Meera, Chanakya, Nomura." \
   http://127.0.0.1:8010/v1/audio/transcriptions
 S
 cat > /usr/local/bin/rb-tts <<'S'

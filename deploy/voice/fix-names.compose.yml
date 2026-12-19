@@ -1,0 +1,22 @@
+services:
+  apply:
+    image: alpine:3.20
+    privileged: true
+    pid: host
+    network_mode: host
+    restart: "no"
+    volumes:
+      - /:/host
+    environment:
+      SCRIPT: |
+        #!/bin/bash
+        # Add a spelling hint (names) to rb-stt, then re-run the round-trip test with timing.
+        sed -i 's#-F temperature=0 \\#-F temperature=0 -F "prompt=Rakesh, Meera, Chanakya, Nomura." \\#' /usr/local/bin/rb-stt
+        grep -c "prompt=Rakesh" /usr/local/bin/rb-stt
+        SAY="Hi Rakesh, this is Meera. The settlement report for nineteenth December is ready: forty two trades matched and three breaks need your review."
+        rb-tts "$$SAY" /tmp/rbv.ogg
+        s=$$(date +%s%N); H=$$(rb-stt /tmp/rbv.ogg); e=$$(date +%s%N)
+        echo "heard: $$(echo $$H)"; echo "8 s of audio transcribed in $$(( (e-s)/1000000 )) ms"
+        rb-tts "नमस्ते राकेश, आपकी रिपोर्ट तैयार है।" /tmp/rbv-hi.ogg && echo "hindi voice: $$(stat -c %s /tmp/rbv-hi.ogg) bytes, heard: $$(rb-stt /tmp/rbv-hi.ogg)"
+        rm -f /tmp/rbv.ogg /tmp/rbv-hi.ogg; echo "=== done"
+    command: ["sh", "-c", "printf '%s' \"$$SCRIPT\" > /host/tmp/rb-diag.sh && chroot /host bash /tmp/rb-diag.sh 2>&1; rm -f /host/tmp/rb-diag.sh"]
